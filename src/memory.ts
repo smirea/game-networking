@@ -161,6 +161,8 @@ export function createMemoryTransport(): MemoryTransport {
           if (!room.host && !signal.aborted) handlers.noHost();
         });
       const target = await waitForHost(room, signal);
+      if (target.id === selfId)
+        throw new NetError("replaced", `${selfId} is in ${name} as its host, from another tab`);
       const { hostEnd, peerEnd, attach } = createPair(target.id, selfId);
       attach(1, handlers);
       attach(0, target.handlers.link(hostEnd));

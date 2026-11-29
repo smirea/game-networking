@@ -83,7 +83,7 @@ A transport is a whole deployment and a session is one room in it. Rooms are ind
 
 The game lives in the host's browser, so it pauses while the host is away. Peers keep retrying and reconnect when the host is back; a host that reloads restores its own state (from `localStorage`, say) and calls `setState` again.
 
-When the host is not coming back, any peer can carry on with the state it holds: close its session and `createHost` in the same room. The Worker lets one client host a room at a time, so if two try, one gets `host-taken`. The other peers follow whoever hosts the room without doing anything. `takeover: true` hosts a room even while another client holds it, which ends that client's session as `replaced`; a host that went silent without closing (a sleeping laptop) stops holding its room after two and a half minutes anyway. With a `view`, peers do not hold the whole state, so such a game needs its own answer for what a new host starts from.
+When the host is not coming back, any peer can carry on with the state it holds: close its session and `createHost` in the same room. The Worker lets one client host a room at a time, so if two try, one gets `host-taken`. The other peers follow whoever hosts the room without doing anything. `takeover: true` hosts a room even while another client holds it, which ends that client's session as `replaced` (it applies when the session starts, not each time its signaling reconnects); a host that went silent without closing (a sleeping laptop) stops holding its room after two and a half minutes anyway. With a `view`, peers do not hold the whole state, so such a game needs its own answer for what a new host starts from.
 
 ## Behavior
 
@@ -91,7 +91,8 @@ When the host is not coming back, any peer can carry on with the state it holds:
 - A peer that loses the host goes to `reconnecting`, tries again at once and then with backoff, until `close()`. A host that dies without closing is noticed in about 6 seconds, which is Chrome's ICE consent timeout plus the reconnect.
 - `send` from a peer always goes to the host. It returns false when the link is down and the message was dropped, so disable game actions unless `status` is `connected`.
 - Every value from the wire passes through `parseMsg`, `parsePresence` or `parseState` (a whole state only; the changes after it are applied as sent). A value that fails is dropped and reported as an `error` event with code `invalid-message`, `invalid-presence` or `invalid-state`.
-- These `error` codes are fatal and close the session: `unauthorized` (wrong secret), `host-taken` (another client hosts the room), `replaced` (the same `selfId` connected from a newer tab, which wins, or another client took the room over) and `removed`.
+- These `error` codes are fatal and close the session: `unauthorized` (wrong secret), `host-taken` (another client hosts the room), `replaced` and `removed`.
+- One tab per player in a room. The same `selfId` connecting from a newer tab ends the older tab's session as `replaced`. The exception is a tab that joins the room its own player hosts: closing the host would end the game, so the newcomer is the one turned away.
 - Bad options throw from `createHost`, `joinHost` and `createWebRtcTransport`, not at the first send.
 
 Tests and solo play use `createMemoryTransport()` instead of WebRTC. One instance stands in for the whole network, rooms and room list included: pass it to the host and every peer. `drop(id)` cuts a player's link and `setCongested(id, true)` backs up their lossy lane.

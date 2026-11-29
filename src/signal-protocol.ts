@@ -15,9 +15,11 @@ export const MAX_ROOM_INFO_LENGTH = 2048;
 /** `watch` is a browser showing the room list. It takes part in no room. */
 export type SignalRole = "host" | "peer" | "watch";
 
+/** `gone` closes a host that stopped answering once someone else wants its room. Only the others end a session. */
 export const SignalClose = {
   replaced: 4000,
   unauthorized: 4001,
+  gone: 4002,
   hostTaken: 4009,
 } as const;
 

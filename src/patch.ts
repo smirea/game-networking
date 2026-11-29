@@ -14,6 +14,10 @@ type Json = Record<string, unknown> | unknown[];
 
 const isJson = (value: unknown): value is Json => typeof value === "object" && value !== null;
 
+/** The keys JSON would write: a key whose value is undefined is a key that is not there. */
+const keysOf = (value: Record<string, unknown>) =>
+  Object.keys(value).filter((key) => value[key] !== undefined);
+
 function equal(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!isJson(a) || !isJson(b) || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -23,10 +27,10 @@ function equal(a: unknown, b: unknown): boolean {
   }
   const left = a as Record<string, unknown>;
   const right = b as Record<string, unknown>;
-  const keys = Object.keys(left);
+  const keys = keysOf(left);
   return (
-    keys.length === Object.keys(right).length &&
-    keys.every((key) => key in right && equal(left[key], right[key]))
+    keys.length === keysOf(right).length &&
+    keys.every((key) => right[key] !== undefined && equal(left[key], right[key]))
   );
 }
 
@@ -73,10 +77,18 @@ function walk(before: unknown, after: unknown, path: (string | number)[], out: P
   }
   const left = before as Record<string, unknown>;
   const right = after as Record<string, unknown>;
-  for (const key of Object.keys(left))
-    if (!(key in right)) out.push({ p: [...path, key], del: true });
-  for (const key of Object.keys(right)) {
-    if (key in left) walk(left[key], right[key], [...path, key], out);
+  const keys = keysOf(right);
+  const kept = keysOf(left).filter((key) => right[key] !== undefined);
+  // Patching keeps the keys that stay in the order they had and adds the new ones after them. When `after` lists
+  // them any other way, only the whole object carries its order.
+  if (!kept.every((key, index) => keys[index] === key)) {
+    out.push({ p: path, v: after });
+    return;
+  }
+  for (const key of keysOf(left))
+    if (right[key] === undefined) out.push({ p: [...path, key], del: true });
+  for (const key of keys) {
+    if (left[key] !== undefined) walk(left[key], right[key], [...path, key], out);
     else out.push({ p: [...path, key], v: right[key] });
   }
 }

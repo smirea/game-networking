@@ -55,7 +55,10 @@ export interface Transport {
     handlers: ListenHandlers,
     options?: ListenOptions,
   ): Listener;
-  /** Resolves once both lanes are open. Rejects with a fatal NetError, or anything else to mean "retry". */
+  /**
+   * Resolves once both lanes are open, however long the room waits for a host. Rejects with a fatal NetError, or
+   * anything else to mean "retry", which is also how a connection that will not open in reasonable time ends.
+   */
   connect(
     room: string,
     selfId: PeerId,

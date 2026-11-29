@@ -106,12 +106,18 @@ export class SignalHub extends DurableObject<SignalEnv> {
     if (role === "host") {
       for (const other of this.ctx.getWebSockets(hostTag(room))) {
         if (other.readyState !== WebSocket.OPEN || member(other).id === id) continue;
-        if (!this.alive(other)) end(other, 1001, "gone");
+        if (!this.alive(other)) end(other, SignalClose.gone, "gone");
         else if (url.searchParams.has("takeover")) end(other, SignalClose.replaced, "replaced");
         else return rejectSocket(SignalClose.hostTaken, `${member(other).id} is already hosting`);
       }
     }
-    for (const stale of this.open(idTag(room, id))) end(stale, SignalClose.replaced, "replaced");
+    // One tab per player, and the newest wins. A tab that joins the room its own player hosts would close the
+    // host and with it the game, so there it is the newcomer that is turned away.
+    for (const same of this.open(idTag(room, id))) {
+      if (role === "peer" && member(same).role === "host")
+        return rejectSocket(SignalClose.replaced, "this id hosts the room");
+      end(same, SignalClose.replaced, "replaced");
+    }
 
     this.ctx.acceptWebSocket(
       server,

@@ -182,6 +182,37 @@ describe("one host, one tab per player", () => {
   });
 });
 
+describe("a room and its host", () => {
+  test("a host that closes takes in nobody who was still on the way, and they find the next host", async () => {
+    const net = createMemoryTransport();
+    const h = host(net);
+    const a = peer(net, ALICE);
+    h.session.close();
+    await settle();
+    expect(a.session.status).not.toBe("connected");
+    expect(a.states).toEqual([]);
+    const next = host(net, peerId("host2"));
+    await settle();
+    expect(connected(a)).toEqual([peerId("host2"), ALICE]);
+    expect(connected(next)).toEqual([peerId("host2"), ALICE]);
+  });
+
+  test("a tab that joins the room its own player hosts is turned away, and the room goes on", async () => {
+    const { net, h, a } = await table();
+    const twin = peer(net, HOST);
+    await settle();
+    expect(twin.session.status).toBe("closed");
+    expect(twin.errors.map((e) => e.code)).toEqual(["replaced"]);
+    expect(h.session.status).toBe("connected");
+    expect(h.session.peers.find((p) => p.id === HOST)).toEqual({
+      id: HOST,
+      name: "host name",
+      connected: true,
+    });
+    expect(connected(a)).toEqual([HOST, ALICE, BOB]);
+  });
+});
+
 describe("rooms", () => {
   test("a message sent in one room reaches nobody in another", async () => {
     const net = createMemoryTransport();

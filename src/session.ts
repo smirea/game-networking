@@ -23,7 +23,6 @@ import {
   type ReliableWire,
 } from "./wire.ts";
 
-const ATTEMPT_TIMEOUT_MS = 15_000;
 /** Long enough for a `replaced` or `removed` notice to flush before the host tears the link down. */
 const NOTICE_GRACE_MS = 1_000;
 
@@ -40,6 +39,8 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
     [selfId, { id: selfId, name: config.name, connected: true }],
   ]);
   const links = new Map<PeerId, Link>();
+  /** Links whose peer has not said hello yet. They are in nobody's roster, and closing the session closes them too. */
+  const unjoined = new Set<Link>();
 
   /** `seq` counts the changes to the state. Each peer is remembered by the last one it was sent and what it showed. */
   let held: { state: State } | null = null;
@@ -91,21 +92,30 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
     return peers;
   };
 
+  /** The links a presence frame is still owed to, so that one backed-up lane does not send it to everyone again. */
+  let owed: { frame: Uint8Array; links: Link[] } | null = null;
   const presence = createPresenceSender(config.presenceHz, (frame) => {
-    let delivered = true;
-    for (const link of links.values()) delivered = link.sendLossy(frame) && delivered;
-    return delivered;
+    const targets = owed?.frame === frame ? owed.links : [...links.values()];
+    const refused = targets.filter(
+      (link) => links.get(link.remoteId) === link && !link.sendLossy(frame),
+    );
+    owed = refused.length ? { frame, links: refused } : null;
+    return owed === null;
   });
 
   const accept = (link: Link): LinkHandlers => {
     const id = link.remoteId;
     const reassembler = createReassembler();
     let joined = false;
+    if (core.status === "closed") link.close();
+    else unjoined.add(link);
 
     const onReliable = (wire: ReliableWire) => {
+      if (core.status === "closed") return;
       if (!joined) {
         if (wire.t !== "hello") throw new NetError("protocol", `Peer ${id} spoke before hello`);
         joined = true;
+        unjoined.delete(link);
         const previous = links.get(id);
         links.set(id, link);
         if (previous) dismiss(previous, { t: "replaced" });
@@ -141,6 +151,7 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
         });
       },
       close() {
+        unjoined.delete(link);
         if (links.get(id) !== link) return;
         links.delete(id);
         sent.delete(id);
@@ -228,8 +239,9 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
       if (core.status === "closed") return;
       presence.stop();
       listener.close();
-      for (const link of links.values()) link.close();
+      for (const link of [...links.values(), ...unjoined]) link.close();
       links.clear();
+      unjoined.clear();
       sent.clear();
       core.setStatus("closed");
     },
@@ -314,7 +326,6 @@ export function joinHost<Msg, Presence, State = unknown>(
     const reassembler = createReassembler();
     const { promise: lost, resolve: onLost } = Promise.withResolvers<void>();
     let current: Link | null = null;
-    const attempt = AbortSignal.any([stop.signal, AbortSignal.timeout(ATTEMPT_TIMEOUT_MS)]);
     current = await transport.connect(
       room,
       selfId,
@@ -352,7 +363,7 @@ export function joinHost<Msg, Presence, State = unknown>(
           core.report(new NetError("no-host", `Nobody is hosting room ${room}`));
         },
       },
-      attempt,
+      stop.signal,
     );
     if (stop.signal.aborted) {
       current.close();

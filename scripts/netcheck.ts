@@ -16,7 +16,7 @@ declare const demo: Demo;
 const stack = await startStack();
 const browser = await chromium.launch();
 
-type Tab = { id: string; page: Page; close(): Promise<void> };
+type Tab = { id: string; page: Page; offline(off: boolean): Promise<void>; close(): Promise<void> };
 type Player = { role: "host" | "peer"; id: string; room: string } & Record<string, string>;
 
 async function open(player: Player): Promise<Tab> {
@@ -27,7 +27,12 @@ async function open(player: Player): Promise<Tab> {
     process.exitCode = 1;
   });
   await page.goto(stack.demoUrl({ name: player.id, ...player }));
-  return { id: player.id, page, close: () => context.close() };
+  return {
+    id: player.id,
+    page,
+    offline: (off) => context.setOffline(off),
+    close: () => context.close(),
+  };
 }
 
 async function until(tab: Tab, what: string, test: (arg: string) => boolean, arg = "") {
@@ -177,10 +182,13 @@ try {
     await listed(alice, [red]);
   });
 
-  await step("a second host of a room is refused, and a wrong secret opens nothing", async () => {
+  await step("a second host, the host's own second tab and a wrong secret are all turned away", async () => {
     const second = await open({ role: "host", id: "intruder", room: "red" });
     await failed(second, "host-taken");
     await second.close();
+    const twin = await open({ role: "peer", id: "host", room: "red" });
+    await failed(twin, "replaced");
+    await twin.close();
     const stranger = await open({ role: "peer", id: "stranger", room: "red", secret: "wrong" });
     await failed(stranger, "unauthorized");
     await stranger.close();
@@ -235,8 +243,9 @@ try {
     if (roster !== "host,alice") throw new Error(`alice's roster is ${roster}`);
   });
 
-  await step("a host that reloads gets its peers back", async () => {
+  await step("a host that reloads gets its peers back, and its room leaves the list until it publishes", async () => {
     await host.page.reload();
+    await listed(carol, []);
     await connected(host, ["host", "alice"]);
     await connected(alice, ["host", "alice"]);
     await play(host, { ...game, turn: 40 });
@@ -253,6 +262,21 @@ try {
     await holds(alice, game);
     await host.close();
     host = taker;
+  });
+
+  await step("a host that took a room over does not take it again when its signaling returns", async () => {
+    // Offline alone leaves an open socket open, so the Worker is restarted to close it while the host cannot return.
+    await host.offline(true);
+    await stack.restartSignal();
+    await until(host, "it lost the signaling Worker", () => demo.state.status === "reconnecting");
+    const rival = await open({ role: "host", id: "rival", room: "red" });
+    await until(rival, "it hosts the room", () => demo.state.status === "connected");
+    await host.offline(false);
+    await failed(host, "host-taken");
+    await connected(rival, ["rival", "alice"]);
+    await connected(alice, ["rival", "alice"]);
+    await host.close();
+    host = rival;
   });
 
   await step("a host that leaves frees its room for the next one", async () => {

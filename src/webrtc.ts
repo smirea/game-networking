@@ -22,6 +22,8 @@ export type WebRtcTransportOptions = {
 
 const STUN: RTCIceServer = { urls: "stun:stun.cloudflare.com:3478" };
 const KEEPALIVE_MS = 30_000;
+/** How long a connection to a host that answered may take to open before the attempt is given up for a new one. */
+const NEGOTIATION_TIMEOUT_MS = 15_000;
 /** Above this the reliable lane queues in JS instead of growing the browser's send buffer, which throws when full. */
 const RELIABLE_HIGH_WATER = 1024 * 1024;
 const RELIABLE_LOW_WATER = 256 * 1024;
@@ -65,6 +67,8 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
       /** What the room list shows for this room. Sent again whenever the signaling socket comes back. */
       let info: unknown = null;
       let ready = false;
+      /** Only the first socket takes the room over: one that reconnects must not evict whoever hosts it by then. */
+      let takeover = listenOptions?.takeover === true;
       let closed = false;
       let failures = 0;
       let retry: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +108,8 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
       };
 
       const open = () => {
-        const params = { room, id: selfId, ...(listenOptions?.takeover ? { takeover: "1" } : {}) };
+        const params = { room, id: selfId, ...(takeover ? { takeover: "1" } : {}) };
+        takeover = false;
         socket = openSignalSocket(socketUrl("host", params), {
           message(msg) {
             if (msg.t === "ice") relays = msg.servers;
@@ -190,9 +195,12 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
         let hostId: PeerId | null = null;
         let relays: IceServer[] = [];
 
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+
         const finish = (error?: unknown) => {
           if (settled) return;
           settled = true;
+          clearTimeout(timeout);
           signal.removeEventListener("abort", onAbort);
           socket.close();
           if (error === undefined) return resolve(link!);
@@ -206,6 +214,10 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
 
         const start = (id: PeerId) => {
           hostId = id;
+          timeout = setTimeout(
+            () => finish(new Error(`The connection to ${id} did not open in time`)),
+            NEGOTIATION_TIMEOUT_MS,
+          );
           pc = new RTCPeerConnection(rtcConfig(relays));
           const connection = wireConnection(pc, id);
           link = connection.link;
@@ -301,7 +313,11 @@ function wireConnection(pc: RTCPeerConnection, remoteId: PeerId) {
   reliable.onmessage = onFrame("reliable");
   lossy.onmessage = onFrame("lossy");
   reliable.onbufferedamountlow = () => {
-    while (backlog.length > 0 && reliable.bufferedAmount < RELIABLE_HIGH_WATER)
+    while (
+      backlog.length > 0 &&
+      reliable.readyState === "open" &&
+      reliable.bufferedAmount < RELIABLE_HIGH_WATER
+    )
       reliable.send(backlog.shift()!);
   };
   // Chrome reports `disconnected` about 5 s after a remote dies without closing and `failed` 10 s after that.
@@ -312,14 +328,17 @@ function wireConnection(pc: RTCPeerConnection, remoteId: PeerId) {
 
   const link: Link = {
     remoteId,
+    // A channel that is closing throws on `send` before its `close` event says so.
     sendReliable(frame) {
       if (state !== "open") return;
       const owned = new Uint8Array(frame);
       if (backlog.length > 0 || reliable.bufferedAmount >= RELIABLE_HIGH_WATER) backlog.push(owned);
-      else reliable.send(owned);
+      else if (reliable.readyState === "open") reliable.send(owned);
+      else lost();
     },
     sendLossy(frame) {
-      if (state !== "open" || lossy.bufferedAmount > LOSSY_HIGH_WATER) return false;
+      if (state !== "open" || lossy.readyState !== "open") return false;
+      if (lossy.bufferedAmount > LOSSY_HIGH_WATER) return false;
       lossy.send(new Uint8Array(frame));
       return true;
     },
@@ -397,7 +416,10 @@ function closeError(code: number): NetError | null {
   if (code === SignalClose.hostTaken)
     return new NetError("host-taken", "Another client is already hosting this room");
   if (code === SignalClose.replaced)
-    return new NetError("replaced", "This id connected from another tab, or another client took the room over");
+    return new NetError(
+      "replaced",
+      "This id is in the room from another tab, or another client took the room over",
+    );
   return null;
 }
 
