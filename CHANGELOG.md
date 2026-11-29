@@ -1,5 +1,11 @@
 # @stefan.inc/game-networking
 
+## 0.3.1
+
+### Patch Changes
+
+- 9f3c8fa: The `replaced` error a peer gets when its player joins from a newer tab now reads as a sentence a game can show, without the player's id in it.
+
 ## 0.3.0
 
 ### Minor Changes
