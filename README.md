@@ -1,17 +1,146 @@
-<!--
-Agents: this README is the scaffold's placeholder. Once the project is fleshed out, rewrite it for this project: what it is, how to run it, and the few things a newcomer must know. Keep it short, move component details into nested READMEs, and delete this comment.
--->
-
 # game-networking
 
-Created on 2026-11-29 with [setup-new-app](https://github.com/smirea/stefan-utils/tree/master/scripts/setup-new-app) (`--type node`). `.github/CI.md` describes the CI checks.
+Peer-to-peer networking for small browser games played among friends. One player hosts a room and owns the game state. Every other player connects straight to the host over WebRTC data channels, and the host relays what players need to see of each other. A Cloudflare Worker only introduces players when they connect or reconnect, and keeps the list of rooms. Game traffic never touches it.
 
-Bun + TypeScript.
+It is for trusted groups: nothing stops a player from reading what their browser is sent or from claiming another player's id. A game with hidden information sends each player only their own view, and everything else is the game's own business.
 
 ```sh
-bun install     # also installs the git hooks
-bun run dev     # runs src/index.ts and restarts on change
-bun run build   # bundles into dist/
+bun add @stefan.inc/game-networking
 ```
 
-`AGENTS.md` lists the stack and conventions.
+The package ships TypeScript source with no build step and has no dependencies.
+
+## Use it
+
+```ts
+import { createHost, createWebRtcTransport, joinHost, peerId } from "@stefan.inc/game-networking";
+
+const transport = createWebRtcTransport({ signalUrl: "https://game.example.com/signal", secret });
+const options = {
+  selfId: peerId(localStorage.playerId), // persist it so a reload rejoins as the same player
+  name: "Ada",
+  transport,
+  room: "KQXM", // leave it out for a game with one table
+  parseMsg: (raw: unknown) => GameMsg.parse(raw), // throw on bad input
+  parsePresence: (raw: unknown) => Cursor.parse(raw),
+};
+
+// The host owns the state. Every peer mirrors it.
+const host = createHost<GameMsg, Cursor, GameState>(options);
+actor.subscribe((snapshot) => host.setState(snapshot.context));
+host.on("message", (msg, from) => actor.send({ ...msg, from }));
+
+// A peer holds what the host sends and sends commands.
+const session = joinHost<GameMsg, Cursor, GameState>(options);
+session.on("state", (state) => render(state));
+session.on("status", (status) => setOnline(status === "connected"));
+session.on("error", (error) => console.warn(error.code, error.message));
+button.onclick = () => session.send({ type: "play", card });
+
+// Both: cursors on the lossy lane, and the roster.
+session.on("peers", (peers) => renderPlayers(peers));
+session.on("presence", (cursor, from) => drawCursor(from, cursor));
+window.addEventListener("pointermove", (e) => session.sendPresence({ x: e.clientX, y: e.clientY }));
+```
+
+Each connection has two lanes:
+
+- A reliable, ordered lane for the state and for messages (`send`). Anything of any size is split into 16 KiB frames and put back together on arrival.
+- A lossy, unordered lane for cursors (`sendPresence`). It sends only the newest value, at most `presenceHz` times a second, and drops a value instead of queueing it when the lane is backed up.
+
+## State
+
+`host.setState(state)` is how a game stays in step. A peer is sent the whole state when it connects or reconnects, and after that only what each change touched, in order with the messages sent around it. On the peer, a change keeps every untouched part of the state as the object it was, frozen, so a UI redraws only what moved.
+
+- The state is plain JSON, and a state given to `setState` is never changed afterwards. Pass a new value that shares what did not change, as an immer or reducer state does.
+- `diff`, `applyPatches` and `frozen` are exported for a game that records its own changes.
+- A game that sends something else alongside the state, such as an animation cue or a rejection, sends it with `send` after `setState`. It arrives after the state it belongs to.
+
+### Hidden information
+
+Give the host a `view` and each peer is sent only that:
+
+```ts
+const host = createHost<GameMsg, Cursor, GameState, PlayerView>({
+  ...options,
+  view: (state, peer) => ({ board: state.board, hand: state.hands[peer], deck: state.deck.length }),
+});
+const session = joinHost<GameMsg, Cursor, PlayerView>(options);
+```
+
+`view` runs for every peer on every change, so return the same object for a part that did not change (`state.board` above). The host's own browser holds the whole state: it calls `view(state, host.selfId)` itself to draw its own player's screen.
+
+## Rooms
+
+A transport is a whole deployment and a session is one room in it. Rooms are independent: each has its own host, roster and state.
+
+- `createRoomCode()` makes a four-letter code from letters and digits that are hard to confuse; `createRoomCode(6)` makes a longer one. Nothing reserves a code. A host that gets `host-taken` makes another.
+- A room exists while someone hosts it. A peer that joins a room nobody hosts gets a `no-host` error and goes on waiting, so a lobby can say "no game in room KQXM" or "waiting for the host".
+- `host.publish(info)` puts the room on the room list with any JSON the game wants to show (a title, the players, the phase), and `host.publish(null)` takes it off. `transport.watchRooms((rooms) => ...)` gives a lobby the list, now and after every change. A room nobody published is joined by its name alone.
+- `host.remove(peer, reason)` takes a player out of the room. Their session ends with a `removed` error carrying the reason, and they leave the roster. It is also how a game enforces a full table or a closed lobby, and how the host forgets a player who is gone for good.
+
+### When the host leaves
+
+The game lives in the host's browser, so it pauses while the host is away. Peers keep retrying and reconnect when the host is back; a host that reloads restores its own state (from `localStorage`, say) and calls `setState` again.
+
+When the host is not coming back, any peer can carry on with the state it holds: close its session and `createHost` in the same room. The Worker lets one client host a room at a time, so if two try, one gets `host-taken`. The other peers follow whoever hosts the room without doing anything. `takeover: true` hosts a room even while another client holds it, which ends that client's session as `replaced`; a host that went silent without closing (a sleeping laptop) stops holding its room after two and a half minutes anyway. With a `view`, peers do not hold the whole state, so such a game needs its own answer for what a new host starts from.
+
+## Behavior
+
+- `peers` carries the full roster, host included, in the same order on every client. A player who drops stays in the list with `connected: false` until the host removes them.
+- A peer that loses the host goes to `reconnecting`, tries again at once and then with backoff, until `close()`. A host that dies without closing is noticed in about 6 seconds, which is Chrome's ICE consent timeout plus the reconnect.
+- `send` from a peer always goes to the host. It returns false when the link is down and the message was dropped, so disable game actions unless `status` is `connected`.
+- Every value from the wire passes through `parseMsg`, `parsePresence` or `parseState` (a whole state only; the changes after it are applied as sent). A value that fails is dropped and reported as an `error` event with code `invalid-message`, `invalid-presence` or `invalid-state`.
+- These `error` codes are fatal and close the session: `unauthorized` (wrong secret), `host-taken` (another client hosts the room), `replaced` (the same `selfId` connected from a newer tab, which wins, or another client took the room over) and `removed`.
+- Bad options throw from `createHost`, `joinHost` and `createWebRtcTransport`, not at the first send.
+
+Tests and solo play use `createMemoryTransport()` instead of WebRTC. One instance stands in for the whole network, rooms and room list included: pass it to the host and every peer. `drop(id)` cuts a player's link and `setCongested(id, true)` backs up their lossy lane.
+
+## The signaling Worker
+
+Mount the handler in the game's own Worker, on the path the game uses as `signalUrl`:
+
+```ts
+import { handleSignal, SignalHub } from "@stefan.inc/game-networking/worker";
+
+export { SignalHub };
+
+export default {
+  fetch(request, env) {
+    if (new URL(request.url).pathname === "/signal") return handleSignal(request, env);
+    return env.ASSETS.fetch(request);
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+```jsonc
+// wrangler.jsonc
+{
+  "compatibility_date": "2026-11-15", // 2026-04-07 or later
+  "durable_objects": { "bindings": [{ "name": "SIGNAL_HUB", "class_name": "SignalHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SignalHub"] }],
+}
+```
+
+- `SIGNAL_SECRET` is the passphrase every client sends (`wrangler secret put SIGNAL_SECRET`). Without it every connection fails, unless the handler is mounted as `handleSignal(request, env, { open: true })`, where knowing a room's name is all it takes to join. The secret travels in the WebSocket URL, because browsers cannot set headers on a WebSocket, so anyone who can read the Worker's logs can see it.
+- `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` are an optional [Cloudflare TURN key](https://developers.cloudflare.com/realtime/turn/). With one, the Worker hands each browser relay servers for players whom no direct connection reaches. Without one, players connect directly or not at all, which works on most home networks.
+- One Durable Object holds every room of the deployment and stores nothing. The free Workers plan covers it: a connection takes about six signaling messages, an idle hibernating WebSocket costs nothing, and the keepalive every 30 seconds is answered without waking the object.
+
+`example/` is a Worker that does only this, with the demo page that the checks drive.
+
+## What it does not do
+
+- Run a game with nobody's browser open. A game that must go on unattended, or keep history across groups, needs a server of its own.
+- Pick a new host by itself. The game decides who carries on.
+- Seats, turns, votes, chat or reconnect tokens. Those are game state and game messages, keyed by the stable `selfId`.
+
+## Develop
+
+```sh
+bun install          # also installs the git hooks
+bun run test         # the wire, room and state rules, in-process
+bun run dev          # the example Worker and the demo page, to try by hand
+bun run netcheck     # the same, driven in real browsers over real WebRTC
+```
+
+`AGENTS.md` has the conventions and how a release is made.

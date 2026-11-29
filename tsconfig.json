@@ -26,5 +26,6 @@
   // TypeScript's wildcards skip dot folders, so the CI scripts are listed by name.
   "include": ["**/*", ".github/scripts"],
   // Xcode checks Swift packages out under DerivedData, and some ship JavaScript that allowJs would check.
-  "exclude": ["node_modules", "**/DerivedData"]
+  // The signaling Worker is checked against the Workers runtime, without the DOM: `src/worker/tsconfig.json`.
+  "exclude": ["node_modules", "**/DerivedData", "src/worker", "example/worker.ts"]
 }

@@ -1,0 +1,273 @@
+#!/usr/bin/env bun
+import { chromium, type Page } from "playwright";
+import type { Demo, Game } from "../example/demo/main.ts";
+import { startStack } from "./stack.ts";
+
+/*
+ * The check for the whole package: real browsers over real WebRTC, introduced by the example Worker under
+ * `wrangler dev`. It walks two rooms through everything a game does with a session and stops at the first thing
+ * that does not hold. Run it after changing anything under `src`.
+ *
+ *   ./scripts/netcheck.ts
+ */
+
+declare const demo: Demo;
+
+const stack = await startStack();
+const browser = await chromium.launch();
+
+type Tab = { id: string; page: Page; close(): Promise<void> };
+type Player = { role: "host" | "peer"; id: string; room: string } & Record<string, string>;
+
+async function open(player: Player): Promise<Tab> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("pageerror", (error) => {
+    console.error(`${player.id}: page error: ${error.message}`);
+    process.exitCode = 1;
+  });
+  await page.goto(stack.demoUrl({ name: player.id, ...player }));
+  return { id: player.id, page, close: () => context.close() };
+}
+
+async function until(tab: Tab, what: string, test: (arg: string) => boolean, arg = "") {
+  await tab.page.waitForFunction(test, arg, { timeout: 20_000 }).catch(async () => {
+    const state = await tab.page.evaluate(() => {
+      const { received, games, ...rest } = demo.state;
+      return JSON.stringify({ ...rest, received: received.length, games: games.length });
+    });
+    throw new Error(`${tab.id}: timed out waiting until ${what}. It holds ${state}`);
+  });
+}
+
+const connected = (tab: Tab, ids: string[]) =>
+  until(
+    tab,
+    `${ids.join(", ")} are connected`,
+    (want) =>
+      demo.state.status === "connected" &&
+      demo.state.peers
+        .filter((peer) => peer.connected)
+        .map((peer) => peer.id)
+        .sort()
+        .join() === want,
+    [...ids].sort().join(),
+  );
+
+const holds = (tab: Tab, game: unknown) =>
+  until(
+    tab,
+    `it holds ${JSON.stringify(game)}`,
+    (want) => JSON.stringify(demo.state.game) === want,
+    JSON.stringify(game),
+  );
+
+const failed = (tab: Tab, code: string) =>
+  until(
+    tab,
+    `its session ends as ${code}`,
+    (want) => demo.state.status === "closed" && demo.state.errors.at(-1)?.code === want,
+    code,
+  );
+
+const listed = (tab: Tab, rooms: unknown[]) =>
+  until(
+    tab,
+    `the room list is ${JSON.stringify(rooms)}`,
+    (want) => JSON.stringify(demo.state.rooms) === want,
+    JSON.stringify(rooms),
+  );
+
+let steps = 0;
+async function step(name: string, run: () => Promise<void>) {
+  const started = performance.now();
+  await run();
+  console.log(`✓ ${name} (${Math.round(performance.now() - started)} ms)`);
+  steps++;
+}
+
+const range = (count: number) => [...Array(count).keys()];
+
+try {
+  let host = await open({ role: "host", id: "host", room: "red" });
+  let alice = await open({ role: "peer", id: "alice", room: "red" });
+  const bob = await open({ role: "peer", id: "bob", room: "red" });
+  const blueHost = await open({ role: "host", id: "blue-host", room: "blue", view: "1" });
+  const carol = await open({ role: "peer", id: "carol", room: "blue" });
+
+  await step("players meet in the room they named, and nowhere else", async () => {
+    for (const tab of [host, alice, bob]) await connected(tab, ["host", "alice", "bob"]);
+    for (const tab of [blueHost, carol]) await connected(tab, ["blue-host", "carol"]);
+  });
+
+  await step("messages arrive once and in order, both ways, and never in another room", async () => {
+    await host.page.evaluate(() => demo.sendSeq(300));
+    await alice.page.evaluate(() => demo.sendSeq(300));
+    await blueHost.page.evaluate(() => demo.sendSeq(5));
+    const all = range(300).join();
+    for (const tab of [alice, bob])
+      await until(tab, "300 messages from host", (want) => demo.seqFrom("host").join() === want, all);
+    await until(host, "300 messages from alice", (want) => demo.seqFrom("alice").join() === want, all);
+    await until(carol, "5 messages from blue-host", () => demo.seqFrom("blue-host").length === 5);
+    const strays = await bob.page.evaluate(
+      () => demo.seqFrom("blue-host").length + demo.seqFrom("alice").length,
+    );
+    if (strays) throw new Error(`bob received ${strays} messages that were not sent to him`);
+  });
+
+  await step("a 600 KB message arrives whole, to one peer and to the host", async () => {
+    await host.page.evaluate(() => demo.sendBlob(600_000, 7, "bob"));
+    await alice.page.evaluate(() => demo.sendBlob(600_000, 9));
+    await until(bob, "the blob from host", () => demo.hasBlob(600_000, 7, "host"));
+    await until(host, "the blob from alice", () => demo.hasBlob(600_000, 9, "alice"));
+    if (await alice.page.evaluate(() => demo.state.received.some((r) => r.msg.kind === "blob")))
+      throw new Error("alice received a blob sent to bob alone");
+  });
+
+  let game: Game = { turn: 1, hands: { alice: [1], bob: [2] }, deck: range(40) };
+  const play = async (tab: Tab, next: Game) => {
+    game = next;
+    await tab.page.evaluate((value) => demo.setGame(value), game);
+  };
+
+  await step("every peer holds the host's state after each change", async () => {
+    await play(host, game);
+    for (const tab of [alice, bob]) await holds(tab, game);
+    for (let turn = 2; turn <= 30; turn++)
+      await play(host, {
+        turn,
+        hands: { ...game.hands, alice: [...game.hands.alice!, turn] },
+        deck: game.deck.slice(1),
+      });
+    for (const tab of [alice, bob]) await holds(tab, game);
+    const arrived = await bob.page.evaluate(() => demo.state.games.length);
+    if (arrived !== 30) throw new Error(`bob saw ${arrived} states of 30`);
+  });
+
+  await step("with a view, a peer is sent its own hand and nothing else of the game", async () => {
+    const hidden: Game = { turn: 1, hands: { carol: [5, 6], "blue-host": [7] }, deck: [99, 98] };
+    await blueHost.page.evaluate((value) => demo.setGame(value), hidden);
+    await holds(carol, { turn: 1, hand: [5, 6] });
+    await blueHost.page.evaluate(
+      (value) => demo.setGame({ ...value, turn: 2, deck: [98] }),
+      hidden,
+    );
+    await holds(carol, { turn: 2, hand: [5, 6] });
+  });
+
+  await step("a pointer moved in one browser shows in the others", async () => {
+    await alice.page.mouse.move(120, 90);
+    await alice.page.mouse.move(321, 123, { steps: 20 });
+    for (const tab of [host, bob])
+      await until(
+        tab,
+        "alice's pointer is at 321, 123",
+        () => demo.state.cursors["alice"]?.x === 321 && demo.state.cursors["alice"]?.y === 123,
+      );
+  });
+
+  const red = { room: "red", host: "host", info: { title: "Red table", players: 3 } };
+  await step("the room list shows the rooms whose host published them", async () => {
+    await listed(carol, []);
+    await host.page.evaluate((info) => demo.publish(info), red.info);
+    await listed(carol, [red]);
+    await blueHost.page.evaluate(() => demo.publish({ title: "Blue" }));
+    await listed(alice, [{ room: "blue", host: "blue-host", info: { title: "Blue" } }, red]);
+    await blueHost.page.evaluate(() => demo.publish(null));
+    await listed(alice, [red]);
+  });
+
+  await step("a second host of a room is refused, and a wrong secret opens nothing", async () => {
+    const second = await open({ role: "host", id: "intruder", room: "red" });
+    await failed(second, "host-taken");
+    await second.close();
+    const stranger = await open({ role: "peer", id: "stranger", room: "red", secret: "wrong" });
+    await failed(stranger, "unauthorized");
+    await stranger.close();
+    await connected(host, ["host", "alice", "bob"]);
+  });
+
+  await step("a peer in a room nobody hosts is told, and connects when a host comes", async () => {
+    const early = await open({ role: "peer", id: "early", room: "green" });
+    await until(early, "it is told nobody hosts", () =>
+      demo.state.errors.some((error) => error.code === "no-host"),
+    );
+    const late = await open({ role: "host", id: "late", room: "green" });
+    await connected(early, ["early", "late"]);
+    await early.close();
+    await late.close();
+  });
+
+  await step("a peer that reloads comes back as the same player, holding the state", async () => {
+    await alice.page.reload();
+    await connected(alice, ["host", "alice", "bob"]);
+    await holds(alice, game);
+    const roster = await host.page.evaluate(() => demo.state.peers.map((peer) => peer.id).join());
+    if (roster !== "host,alice,bob") throw new Error(`the roster is ${roster}`);
+    await play(host, { ...game, turn: 31 });
+    await holds(alice, game);
+  });
+
+  await step("the signaling Worker restarts: the game goes on, and the room is listed again", async () => {
+    await stack.restartSignal();
+    await play(host, { ...game, turn: 32 });
+    for (const tab of [alice, bob]) await holds(tab, game);
+    await listed(carol, [red]);
+    const fresh = await open({ role: "peer", id: "dave", room: "red" });
+    await connected(fresh, ["host", "alice", "bob", "dave"]);
+    await holds(fresh, game);
+    await fresh.close();
+    await until(host, "dave is seen to be gone", () =>
+      demo.state.peers.some((peer) => peer.id === "dave" && !peer.connected),
+    );
+  });
+
+  await step("a player the host removes is told why and leaves everyone's roster", async () => {
+    await host.page.evaluate(() => {
+      demo.remove("dave");
+      demo.remove("bob", "The table is full");
+    });
+    await failed(bob, "removed");
+    const reason = await bob.page.evaluate(() => demo.state.errors.at(-1)?.message);
+    if (reason !== "The table is full") throw new Error(`bob was told ${reason}`);
+    for (const tab of [host, alice]) await connected(tab, ["host", "alice"]);
+    const roster = await alice.page.evaluate(() => demo.state.peers.map((peer) => peer.id).join());
+    if (roster !== "host,alice") throw new Error(`alice's roster is ${roster}`);
+  });
+
+  await step("a host that reloads gets its peers back", async () => {
+    await host.page.reload();
+    await connected(host, ["host", "alice"]);
+    await connected(alice, ["host", "alice"]);
+    await play(host, { ...game, turn: 40 });
+    await holds(alice, game);
+  });
+
+  await step("another browser takes the room over, and the peers follow it", async () => {
+    const taker = await open({ role: "host", id: "taker", room: "red", takeover: "1" });
+    await failed(host, "replaced");
+    await connected(taker, ["taker", "alice"]);
+    await connected(alice, ["taker", "alice"]);
+    game = { ...game, turn: 41 };
+    await taker.page.evaluate((value) => demo.setGame(value), game);
+    await holds(alice, game);
+    await host.close();
+    host = taker;
+  });
+
+  await step("a host that leaves frees its room for the next one", async () => {
+    await host.page.evaluate(() => demo.close());
+    await until(alice, "it lost the host", () => demo.state.status === "reconnecting");
+    const next = await open({ role: "host", id: "next", room: "red" });
+    await connected(next, ["next", "alice"]);
+    await connected(alice, ["next", "alice"]);
+  });
+
+  console.log(`\n${steps} checks held.`);
+} catch (error) {
+  console.error(`\n✗ ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await stack.stop();
+}

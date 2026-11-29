@@ -19,3 +19,11 @@ pre-commit:
           - name: test
             glob: "*.{js,mjs,mts,ts,tsx,svelte,json}"
             run: unset $(git rev-parse --local-env-vars); bun run test
+
+pre-push:
+  jobs:
+    # A push to master releases what its changesets name, so a package change without one is never published.
+    # Git exports GIT_DIR to hooks in a linked worktree, and changesets runs git from .changeset, which GIT_DIR alone
+    # makes the work tree root, so it finds no changesets.
+    - name: changeset
+      run: env -u GIT_DIR bunx changeset status --since=origin/master

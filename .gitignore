@@ -21,3 +21,7 @@ build
 
 # other
 .DS_Store
+
+# wrangler
+.wrangler
+.dev.vars

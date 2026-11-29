@@ -18,6 +18,31 @@ defaults:
     shell: bash
 
 jobs:
+  changeset:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: A package change has a changeset
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bunx changeset status --since="$BASE_SHA"
+
   bun:
     name: ${{ matrix.task }}
     runs-on: ubuntu-latest
@@ -25,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: ["lint:ci", typecheck, test, build]
+        task: ["lint:ci", typecheck, test, package]
     env:
       CI: "true"
       LEFTHOOK: "0"

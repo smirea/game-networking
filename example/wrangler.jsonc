@@ -1,0 +1,12 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "game-networking-signal",
+  "main": "worker.ts",
+  // On or after 2026-04-07 the runtime completes a WebSocket's close handshake itself, which the hub relies on.
+  "compatibility_date": "2026-11-15",
+  "durable_objects": {
+    "bindings": [{ "name": "SIGNAL_HUB", "class_name": "SignalHub" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SignalHub"] }],
+  "observability": { "enabled": true },
+}
