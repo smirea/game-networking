@@ -275,7 +275,7 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 
 function parseClientMessage(text: string): ClientMessage | null {
   try {
-    const raw = JSON.parse(text) as Partial<Record<string, unknown>> | null;
+    const raw = JSON.parse(text) as Partial<Record<"t" | "to" | "data" | "info", unknown>> | null;
     if (raw?.t === "signal" && typeof raw.to === "string" && ID_PATTERN.test(raw.to))
       return { t: "signal", to: raw.to, data: raw.data };
     if (raw?.t === "publish" && "info" in raw && text.length <= MAX_ROOM_INFO_LENGTH + 64)

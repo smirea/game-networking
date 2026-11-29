@@ -32,10 +32,11 @@
     "access": "public"
   },
   "scripts": {
-    "postinstall": "[ ! -d .git ] || lefthook install",
+    "hooks": "lefthook install",
+    "worktree:setup": "bun run hooks",
     "lint": "oxlint --fix",
     "lint:ci": "oxlint",
-    "typecheck": "bun check && bun check -p src/worker",
+    "typecheck": "bun check && bun check -p tsconfig.consumer.json && bun check -p src/worker",
     "test": "bun test --pass-with-no-tests",
     "package": "bun .github/scripts/check-package.ts",
     "dev": "scripts/dev.ts",

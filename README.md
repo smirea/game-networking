@@ -8,7 +8,7 @@ It is for trusted groups: nothing stops a player from reading what their browser
 bun add @stefan.inc/game-networking
 ```
 
-The package ships TypeScript source with no build step and has no dependencies.
+The package ships TypeScript source with no build step and has no dependencies. A game's bundler compiles it, and its `tsconfig.json` needs `allowImportingTsExtensions`, since the compiler checks the source it imports.
 
 ## Use it
 
@@ -138,7 +138,8 @@ export default {
 ## Develop
 
 ```sh
-bun install          # also installs the git hooks
+bun install
+bun run hooks        # once per checkout: the git hooks
 bun run test         # the wire, room and state rules, in-process
 bun run dev          # the example Worker and the demo page, to try by hand
 bun run netcheck     # the same, driven in real browsers over real WebRTC

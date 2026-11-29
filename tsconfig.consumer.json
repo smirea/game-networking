@@ -1,0 +1,15 @@
+{
+  // The package ships source, so a game's compiler checks it under the game's own settings. This is the entry point
+  // under the strictest ones, so that no game's type check fails inside the package.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "include": ["src/index.ts"]
+}

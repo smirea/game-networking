@@ -117,7 +117,27 @@ function decodeJson(bytes: Uint8Array): unknown {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** The fields a frame may carry, none of them checked yet. Named, so a game's strictest compiler settings pass. */
+type Raw = Partial<
+  Record<
+    | "t"
+    | "name"
+    | "peers"
+    | "d"
+    | "from"
+    | "seq"
+    | "base"
+    | "state"
+    | "patch"
+    | "reason"
+    | "p"
+    | "id"
+    | "connected",
+    unknown
+  >
+>;
+
+function isRecord(value: unknown): value is Raw {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

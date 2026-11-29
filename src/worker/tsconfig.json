@@ -9,6 +9,12 @@
     "noImplicitOverride": true,
     "skipLibCheck": true,
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "target": "ESNext",
     "types": ["@cloudflare/workers-types"],
     "verbatimModuleSyntax": true
