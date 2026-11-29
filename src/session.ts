@@ -408,7 +408,7 @@ export function peerSession<Msg, Presence, State>(
                 );
             }
             else if (wire.t === "replaced")
-              fail(new NetError("replaced", `${selfId} connected from another tab`));
+              fail(new NetError("replaced", "This player joined the room from another tab"));
             else if (wire.t === "removed") fail(new NetError("removed", wire.reason));
             else throw new NetError("protocol", `Unexpected ${wire.t} from host`);
           });
