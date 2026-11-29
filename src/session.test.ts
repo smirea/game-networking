@@ -3,6 +3,7 @@ import {
   createHost,
   createMemoryTransport,
   joinHost,
+  joinRoom,
   peerId,
   type HostSession,
   type MemoryTransport,
@@ -10,6 +11,7 @@ import {
   type PeerId,
   type PeerInfo,
   type RoomListing,
+  type RoomSession,
   type Session,
 } from "./index.ts";
 
@@ -376,5 +378,90 @@ describe("removing a player", () => {
     expect(a.errors.map((e) => [e.code, e.message])).toEqual([["removed", "The table is full"]]);
     expect(h.session.peers.map((p) => p.id)).toEqual([HOST, BOB]);
     expect(b.session.peers.map((p) => p.id)).toEqual([HOST, BOB]);
+  });
+});
+
+describe("a room that elects its host", () => {
+  type Elected = Recorded<RoomSession<Msg, Cursor, any>> & { roles: string[] };
+
+  function enter(net: MemoryTransport, id: PeerId, create = true): Elected {
+    const session = joinRoom<Msg, Cursor, any>({
+      selfId: id,
+      name: `${id} name`,
+      transport: net,
+      room: "elected",
+      parseMsg,
+      parsePresence,
+      create,
+    });
+    const roles: string[] = [];
+    session.on("role", (role) => roles.push(role));
+    return { ...record(session), roles };
+  }
+
+  test("the first player into a room hosts it, and everyone after joins that host", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE);
+    await settle();
+    const b = enter(net, BOB);
+    await settle();
+    expect([a.session.role, b.session.role]).toEqual(["host", "peer"]);
+    expect(connected(a)).toEqual([ALICE, BOB]);
+    expect(connected(b)).toEqual([ALICE, BOB]);
+    expect(a.errors).toEqual([]);
+  });
+
+  test("of two players who enter an empty room at once, one hosts and the other joins it", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE);
+    const b = enter(net, BOB);
+    await settle();
+    expect([a.session.role, b.session.role].sort()).toEqual(["host", "peer"]);
+    expect(connected(a).toSorted()).toEqual([ALICE, BOB]);
+    expect(connected(b).toSorted()).toEqual([ALICE, BOB]);
+    expect([...a.errors, ...b.errors]).toEqual([]);
+  });
+
+  test("when the host leaves, the next player in its roster hosts the room from the state it held, and the rest follow", async () => {
+    const net = createMemoryTransport();
+    const h = enter(net, HOST);
+    await settle();
+    const a = enter(net, ALICE);
+    await settle();
+    const b = enter(net, BOB);
+    await settle();
+    h.session.setState({ turn: 7 });
+    await settle();
+    h.session.close();
+    await settle();
+    expect([a.session.role, b.session.role]).toEqual(["host", "peer"]);
+    expect(a.roles).toEqual(["host"]);
+    expect(connected(b)).toEqual([ALICE, BOB]);
+    a.session.setState({ turn: 8 });
+    await settle();
+    expect(b.states).toEqual([{ turn: 7 }, { turn: 7 }, { turn: 8 }]);
+    expect(b.session.state).toEqual({ turn: 8 });
+  });
+
+  test("a player who may not start a room waits in an empty one and is told nobody hosts it", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE, false);
+    await settle();
+    expect(a.session.role).toBe("peer");
+    expect(a.session.status).toBe("connecting");
+    expect(a.errors.map((e) => e.code)).toEqual(["no-host"]);
+    const b = enter(net, BOB);
+    await settle();
+    expect(b.session.role).toBe("host");
+    expect(a.session.status).toBe("connected");
+  });
+
+  test("only the room's host sets its state", async () => {
+    const net = createMemoryTransport();
+    enter(net, ALICE);
+    await settle();
+    const b = enter(net, BOB);
+    await settle();
+    expect(() => b.session.setState({ turn: 1 })).toThrow("Only the room's host");
   });
 });

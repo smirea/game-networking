@@ -134,6 +134,28 @@ export interface HostSession<Msg, Presence, State = unknown> extends Session<Msg
   publish(info: unknown): void;
 }
 
+export type RoomEvents<Msg, Presence, State> = SessionEvents<Msg, Presence, State> & {
+  /** This client started hosting the room, or stopped because another client hosts it now. */
+  role: (role: "host" | "peer") => void;
+};
+
+/**
+ * A session in a room that elects its host: this client hosts it or follows whoever does, and `role` says which. The
+ * host's methods throw while it is a peer.
+ */
+export interface RoomSession<Msg, Presence, State = unknown> extends Omit<
+  HostSession<Msg, Presence, State>,
+  "role" | "on"
+> {
+  readonly role: "host" | "peer";
+  // Two signatures, not one over `RoomEvents`, so that this is still a `Session` to whatever takes one.
+  on<E extends keyof SessionEvents<Msg, Presence, State>>(
+    event: E,
+    handler: SessionEvents<Msg, Presence, State>[E],
+  ): () => void;
+  on(event: "role", handler: RoomEvents<Msg, Presence, State>["role"]): () => void;
+}
+
 export type SessionOptions<Msg, Presence> = {
   /** Stable across reloads; the caller persists it. */
   selfId: PeerId;
@@ -161,4 +183,13 @@ export type HostOptions<Msg, Presence, State, View> = SessionOptions<Msg, Presen
 export type PeerOptions<Msg, Presence, State> = SessionOptions<Msg, Presence> & {
   /** Boundary validation of a whole state from the host. Throws on bad input. Changes after it are not checked. */
   parseState?: (raw: unknown) => State;
+};
+
+export type RoomOptions<Msg, Presence, State> = PeerOptions<Msg, Presence, State> & {
+  /**
+   * Host the room when nobody does on arrival, which is how a room starts. Default true. With false this client
+   * waits for a host as `joinHost` does, and stands for election only once it has been in the room: for joining by
+   * a code someone typed, where a wrong code must not start a room.
+   */
+  create?: boolean;
 };

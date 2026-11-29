@@ -1,5 +1,6 @@
 export { createMemoryTransport, type MemoryTransport } from "./memory.ts";
 export { applyPatches, diff, frozen, type Patch } from "./patch.ts";
+export { joinRoom } from "./room.ts";
 export { createHost, joinHost } from "./session.ts";
 export { DEFAULT_ROOM, MAX_ROOM_INFO_LENGTH, type RoomListing } from "./signal-protocol.ts";
 export {
@@ -25,6 +26,9 @@ export {
   type PeerId,
   type PeerInfo,
   type PeerOptions,
+  type RoomEvents,
+  type RoomOptions,
+  type RoomSession,
   type Session,
   type SessionEvents,
   type SessionOptions,

@@ -81,9 +81,34 @@ A transport is a whole deployment and a session is one room in it. Rooms are ind
 
 ### When the host leaves
 
-The game lives in the host's browser, so it pauses while the host is away. Peers keep retrying and reconnect when the host is back; a host that reloads restores its own state (from `localStorage`, say) and calls `setState` again.
+With `createHost` and `joinHost` the roles are fixed. The game lives in the host's browser, so it pauses while the host is away. Peers keep retrying and reconnect when the host is back; a host that reloads restores its own state (from `localStorage`, say) and calls `setState` again. That suits a game whose host owns something the others do not, such as a saved campaign.
 
-When the host is not coming back, any peer can carry on with the state it holds: close its session and `createHost` in the same room. The Worker lets one client host a room at a time, so if two try, one gets `host-taken`. The other peers follow whoever hosts the room without doing anything. `takeover: true` hosts a room even while another client holds it, which ends that client's session as `replaced` (it applies when the session starts, not each time its signaling reconnects); a host that went silent without closing (a sleeping laptop) stops holding its room after two and a half minutes anyway. With a `view`, peers do not hold the whole state, so such a game needs its own answer for what a new host starts from.
+- Any peer can still carry on by hand: close its session and `createHost` in the same room with the state it holds. The Worker lets one client host a room at a time, so if two try, one gets `host-taken`, and the other peers follow whoever hosts.
+- `takeover: true` hosts a room even while another client holds it, which ends that client's session as `replaced` (it applies when the session starts, not each time its signaling reconnects).
+- A host that went silent without closing (a sleeping laptop) stops holding its room after two and a half minutes.
+
+### A room that elects its host
+
+`joinRoom` is for a game where nobody in particular is the host. Everyone enters the room the same way, and the room keeps a host for as long as anyone is in it:
+
+```ts
+import { joinRoom } from "@stefan.inc/game-networking";
+
+const session = joinRoom<GameMsg, Cursor, GameState>(options);
+session.on("role", (role) => setHosting(role === "host"));
+session.on("state", (state) => render(state));
+session.on("message", (msg, from) => {
+  // Peers send commands, which reach whoever hosts. The host answers with the next state.
+  if (session.role === "host") session.setState(reduce(session.state, msg, from));
+});
+```
+
+- The first player into a room hosts it. `create: false` is for joining by a code someone typed: that player waits for a host (and gets `no-host`) instead of starting a room on a wrong code.
+- When the room loses its host, the player who stood next in the host's roster hosts it, from the state it held as a peer, and everyone else follows. A host that closes or reloads its page is replaced in a fraction of a second and comes back as a peer. One whose browser dies takes about five seconds to be missed. One that goes silent holds the room until the Worker gives it up, as above.
+- If the next in line is gone too, the one after takes over three seconds later, and so on down the roster. The Worker lets exactly one claim win, so two players never host one room.
+- `session.role` and the `role` event say whether this browser hosts right now. `setState`, `remove` and `publish` throw on a peer. A game that lists its room calls `publish` again when it becomes the host.
+- Every player must hold the whole state to be able to host, so such a room takes no `view`: the game hides what it must in its own UI. And a room is either elected or fixed: every player in it uses `joinRoom`, or none does.
+- The new host starts from the last state *it* was sent. If it had dropped out a moment before the host did, the room goes back the moves it missed. A player who enters an empty room with nothing, such as a lone host reloading, hosts it from nothing unless the game restores a state of its own.
 
 ## Behavior
 
@@ -132,7 +157,6 @@ export default {
 ## What it does not do
 
 - Run a game with nobody's browser open. A game that must go on unattended, or keep history across groups, needs a server of its own.
-- Pick a new host by itself. The game decides who carries on.
 - Seats, turns, votes, chat or reconnect tokens. Those are game state and game messages, keyed by the stable `selfId`.
 
 ## Develop

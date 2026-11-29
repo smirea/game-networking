@@ -2,6 +2,7 @@ import {
   createHost,
   createWebRtcTransport,
   joinHost,
+  joinRoom,
   peerId,
   type ConnectionStatus,
   type HostSession,
@@ -9,6 +10,7 @@ import {
   type PeerId,
   type PeerInfo,
   type RoomListing,
+  type RoomSession,
   type Session,
 } from "../../src/index.ts";
 
@@ -18,7 +20,9 @@ export type Cursor = { x: number; y: number };
 export type Game = { turn: number; hands: Record<string, number[]>; deck: number[] };
 
 export type DemoState = {
+  /** With `?elect=1` the room elects its host, and this changes as this browser starts or stops hosting it. */
   role: "host" | "peer";
+  roles: ("host" | "peer")[];
   selfId: PeerId;
   status: ConnectionStatus;
   statuses: ConnectionStatus[];
@@ -66,7 +70,8 @@ const required = (key: string) => {
   if (!value) throw new Error(`Missing ?${key}=`);
   return value;
 };
-const role = required("role") === "host" ? "host" : "peer";
+const elect = params.has("elect");
+const role = !elect && required("role") === "host" ? "host" : "peer";
 const selfId = peerId(required("id"));
 
 const transport = createWebRtcTransport({
@@ -82,7 +87,10 @@ const options = {
   parsePresence,
 };
 
-const host: HostSession<DemoMsg, Cursor, Game> | null =
+const elected: RoomSession<DemoMsg, Cursor, Game> | null = elect
+  ? joinRoom<DemoMsg, Cursor, Game>({ ...options, create: !params.has("nocreate") })
+  : null;
+const fixedHost: HostSession<DemoMsg, Cursor, Game> | null =
   role === "host"
     ? createHost<DemoMsg, Cursor, Game, unknown>({
         ...options,
@@ -92,10 +100,14 @@ const host: HostSession<DemoMsg, Cursor, Game> | null =
           : undefined,
       })
     : null;
-const session: Session<DemoMsg, Cursor, unknown> = host ?? joinHost<DemoMsg, Cursor>(options);
+const session: Session<DemoMsg, Cursor, unknown> =
+  elected ?? fixedHost ?? joinHost<DemoMsg, Cursor>(options);
+/** The session to host through, while this browser hosts its room. */
+const hosting = () => (elected ? (elected.role === "host" ? elected : null) : fixedHost);
 
 const state: DemoState = {
   role,
+  roles: [],
   selfId,
   status: session.status,
   statuses: [session.status],
@@ -112,7 +124,8 @@ const state: DemoState = {
 const $ = (id: string) => document.getElementById(id)!;
 
 const render = () => {
-  $("status").textContent = `${role} ${selfId} in ${session.room}: ${state.status}`;
+  $("status").textContent = `${state.role} ${selfId} in ${session.room}: ${state.status}`;
+  ($("turn") as HTMLButtonElement).hidden = !hosting();
   $("game").textContent = state.game === undefined ? "" : JSON.stringify(state.game);
   $("rooms").textContent =
     state.rooms?.map((entry) => `${entry.room} ${JSON.stringify(entry.info)}`).join(", ") ?? "";
@@ -169,6 +182,13 @@ session.on("error", (error) => {
   state.errors.push({ code: error.code, message: error.message });
   log(`error ${error.code}: ${error.message}`);
 });
+elected?.on("role", (next) => {
+  state.role = next;
+  state.roles.push(next);
+  state.game = elected.state;
+  log(`now the ${next}`);
+  render();
+});
 const stopWatching = transport.watchRooms((rooms) => {
   state.rooms = rooms;
   render();
@@ -177,25 +197,25 @@ const stopWatching = transport.watchRooms((rooms) => {
 document.addEventListener("pointermove", (event) =>
   session.sendPresence({ x: event.clientX, y: event.clientY }),
 );
-window.addEventListener("pagehide", () => session.close());
 
+const asHost = (what: string) => {
+  const host = hosting();
+  if (!host) throw new Error(`Only the host can ${what}`);
+  return host;
+};
 const setGame = (game: Game) => {
-  if (!host) throw new Error("Only the host sets the game");
-  host.setState(game);
+  asHost("set the game").setState(game);
   state.game = game;
   render();
 };
-if (host) {
-  const button = $("turn") as HTMLButtonElement;
-  button.hidden = false;
-  button.onclick = () => {
-    const game = host.state ?? { turn: 0, hands: {}, deck: [] };
-    const hands = Object.fromEntries(
-      host.peers.map((peer) => [peer.id, [...(game.hands[peer.id] ?? []), game.turn + 1]]),
-    );
-    setGame({ ...game, turn: game.turn + 1, hands });
-  };
-}
+($("turn") as HTMLButtonElement).onclick = () => {
+  const host = asHost("take a turn");
+  const game = host.state ?? { turn: 0, hands: {}, deck: [] };
+  const hands = Object.fromEntries(
+    host.peers.map((peer) => [peer.id, [...(game.hands[peer.id] ?? []), game.turn + 1]]),
+  );
+  setGame({ ...game, turn: game.turn + 1, hands });
+};
 
 /** Deterministic text so a receiver can check a big payload without it crossing the test harness. */
 const makeText = (size: number, seed: number) => {
@@ -224,12 +244,10 @@ const demo: Demo = {
     state.received.flatMap((r) => (r.from === from && r.msg.kind === "seq" ? [r.msg.n] : [])),
   setGame,
   publish(info) {
-    if (!host) throw new Error("Only the host publishes its room");
-    host.publish(info);
+    asHost("publish its room").publish(info);
   },
   remove(id, reason) {
-    if (!host) throw new Error("Only the host removes a player");
-    host.remove(peerId(id), reason);
+    asHost("remove a player").remove(peerId(id), reason);
   },
   close() {
     stopWatching();

@@ -17,7 +17,7 @@ const stack = await startStack();
 const browser = await chromium.launch();
 
 type Tab = { id: string; page: Page; offline(off: boolean): Promise<void>; close(): Promise<void> };
-type Player = { role: "host" | "peer"; id: string; room: string } & Record<string, string>;
+type Player = { id: string; room: string } & Record<string, string>;
 
 async function open(player: Player): Promise<Tab> {
   const context = await browser.newContext();
@@ -285,6 +285,76 @@ try {
     const next = await open({ role: "host", id: "next", room: "red" });
     await connected(next, ["next", "alice"]);
     await connected(alice, ["next", "alice"]);
+  });
+
+  // A room that elects its host: everyone enters the same way.
+  const enter = (id: string, extra: Record<string, string> = {}) =>
+    open({ id, room: "gold", elect: "1", ...extra });
+  const hosts = (tab: Tab) =>
+    until(
+      tab,
+      "it hosts the room",
+      () => demo.state.role === "host" && demo.state.status === "connected",
+    );
+  const lineOf = (tab: Tab) =>
+    tab.page.evaluate(() =>
+      demo.state.peers.filter((peer) => peer.connected && peer.id !== demo.state.selfId).map((peer) => peer.id),
+    );
+
+  let gold: Game = { turn: 1, hands: { e1: [1], e2: [2] }, deck: range(10) };
+  const e1 = await enter("e1");
+  await step("the first browser into an elected room hosts it, and the rest join it", async () => {
+    await hosts(e1);
+    await e1.page.evaluate((value) => demo.setGame(value), gold);
+  });
+  let e2 = await enter("e2");
+  const e3 = await enter("e3");
+  await step("everyone in an elected room holds the host's state", async () => {
+    for (const tab of [e1, e2, e3]) await connected(tab, ["e1", "e2", "e3"]);
+    for (const tab of [e2, e3]) await holds(tab, gold);
+    if ((await e2.page.evaluate(() => demo.state.role)) !== "peer") throw new Error("e2 hosts too");
+  });
+
+  await step("the host's browser is killed: the next in line hosts from the state it held, and the rest follow", async () => {
+    await e1.close();
+    await hosts(e2);
+    await connected(e3, ["e2", "e3"]);
+    gold = { ...gold, turn: 2 };
+    await e2.page.evaluate((value) => demo.setGame(value), gold);
+    await holds(e3, gold);
+  });
+
+  await step("the host reloads: the room has a new host before the page is back, and it returns as a peer", async () => {
+    await e2.page.reload();
+    await hosts(e3);
+    await connected(e2, ["e2", "e3"]);
+    await holds(e2, gold);
+    const role = await e2.page.evaluate(() => demo.state.role);
+    if (role !== "peer") throw new Error(`the reloaded host is the ${role}`);
+  });
+
+  await step("the host and the next in line go together: the one after hosts", async () => {
+    const e4 = await enter("e4");
+    const e5 = await enter("e5");
+    for (const tab of [e2, e3, e4, e5]) await connected(tab, ["e2", "e3", "e4", "e5"]);
+    const line = await lineOf(e3);
+    const tabs: Record<string, Tab> = { e2, e4, e5 };
+    const [next, heir, last] = line.map((id) => tabs[id]!);
+    await Promise.all([e3.close(), next!.close()]);
+    await hosts(heir!);
+    await connected(last!, [heir!.id, last!.id]);
+    await holds(last!, gold);
+    e2 = heir!;
+  });
+
+  await step("a browser that may not start a room waits in an empty one", async () => {
+    const guest = await open({ id: "guest", room: "nowhere", elect: "1", nocreate: "1" });
+    await until(guest, "it is told nobody hosts", () =>
+      demo.state.errors.some((error) => error.code === "no-host"),
+    );
+    const role = await guest.page.evaluate(() => `${demo.state.role} ${demo.state.status}`);
+    if (role !== "peer connecting") throw new Error(`the guest is ${role}`);
+    await guest.close();
   });
 
   console.log(`\n${steps} checks held.`);
