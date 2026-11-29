@@ -13,8 +13,8 @@ export function createPeerId(): PeerId {
   return peerId(crypto.randomUUID());
 }
 
-/** Letters and digits that are hard to mistake for one another when read aloud or typed. */
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** Capital letters, without the two that are mistaken for digits. */
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 /**
  * A random room name short enough to say out loud. Nothing reserves it: a host that finds the room taken
@@ -87,7 +87,10 @@ export type SessionEvents<Msg, Presence, State> = {
   presence: (presence: Presence, from: PeerId) => void;
   /** Full roster, host included, same list on every client. */
   peers: (peers: PeerInfo[]) => void;
-  /** On a peer: the host's state, or this player's view of it, each time it changes. Never fired on the host. */
+  /**
+   * On a peer: the host's state, or this player's view of it, each time it changes. On a host it fires only in a
+   * room that elects its host, when a player joins holding a newer state than the host's and the room takes theirs.
+   */
   state: (state: State) => void;
   status: (status: ConnectionStatus) => void;
   error: (error: NetError) => void;
@@ -102,6 +105,8 @@ export interface Session<Msg, Presence, State = unknown> {
   readonly peers: PeerInfo[];
   /** On the host, the state last set. On a peer, the last one received, frozen. Undefined before the first. */
   readonly state: State | undefined;
+  /** How many changes `state` has been through, counted across every host the room has had. 0 with no state. */
+  readonly version: number;
   /**
    * Host: broadcast, send to one peer, or broadcast to everyone but one (a relay of what that peer sent). Peer: always
    * goes to the host; `to` is rejected. Returns false when there was no link to send on and the message was dropped,
@@ -192,4 +197,9 @@ export type RoomOptions<Msg, Presence, State> = PeerOptions<Msg, Presence, State
    * a code someone typed, where a wrong code must not start a room.
    */
   create?: boolean;
+  /**
+   * A state this client kept from before, with the `version` it had: what a game stored as its state changed and
+   * read back after a reload. It hosts from it if it comes to host, and offers it to a host that holds an older one.
+   */
+  resume?: { state: State; version: number };
 };

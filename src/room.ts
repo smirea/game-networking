@@ -1,4 +1,4 @@
-import { createHost, joinHost } from "./session.ts";
+import { hostSession, peerSession } from "./session.ts";
 import {
   NetError,
   type ConnectionStatus,
@@ -16,14 +16,15 @@ const ELECTION_STEP_MS = 3_000;
 /**
  * A session in a room that elects its host. Everyone joins as a peer. A client that learns the room has no host
  * claims it, sooner the higher it stood in the last roster, and the signaling Worker lets exactly one claim win: the
- * others find the winner hosting and follow it. The new host carries on from the state it held as a peer, so every
- * player holds the whole state and a room like this takes no `view`.
+ * others find the winner hosting and follow it. The new host carries on from the state it held as a peer, and takes
+ * a newer one from any player who holds it, so every player holds the whole state and a room like this takes no
+ * `view`.
  */
 export function joinRoom<Msg, Presence, State = unknown>(
   options: RoomOptions<Msg, Presence, State>,
 ): RoomSession<Msg, Presence, State> {
   type Events = RoomEvents<Msg, Presence, State>;
-  const { create = true, parseState, ...shared } = options;
+  const { create = true, parseState, resume, ...shared } = options;
   const { selfId } = shared;
 
   const handlers: { [E in keyof Events]: Set<Events[E]> } = {
@@ -53,7 +54,9 @@ export function joinRoom<Msg, Presence, State = unknown>(
   let peers: PeerInfo[] = [];
   /** The last roster a host sent, which is the order players stand for election in. */
   let roster: PeerInfo[] = [];
-  let held: State | undefined;
+  let held: State | undefined = resume?.state;
+  let version = resume?.version ?? 0;
+  const kept = () => (held === undefined ? undefined : { state: held, version });
   let inRoom = false;
   let claimTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -91,7 +94,10 @@ export function joinRoom<Msg, Presence, State = unknown>(
 
   const follow = () => {
     phase = "peer";
-    const session = joinHost<Msg, Presence, State>({ ...shared, ...(parseState && { parseState }) });
+    const session = peerSession<Msg, Presence, State>(
+      { ...shared, ...(parseState && { parseState }) },
+      { resume: kept() },
+    );
     inner = session;
     unsubscribe = [
       session.on("message", (msg, from) => emit("message", msg, from)),
@@ -102,6 +108,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
       }),
       session.on("state", (state) => {
         held = state;
+        version = session.version;
         emit("state", state);
       }),
       session.on("status", (next) => {
@@ -132,7 +139,10 @@ export function joinRoom<Msg, Presence, State = unknown>(
     if (phase !== "peer" || inner.status === "connected") return;
     leave();
     phase = "claiming";
-    const session = createHost<Msg, Presence, State>(shared);
+    const session = hostSession<Msg, Presence, State, State>(shared, {
+      resume: kept(),
+      adopt: parseState ?? ((raw) => raw as State),
+    });
     inner = host = session;
     unsubscribe = [
       session.on("message", (msg, from) => emit("message", msg, from)),
@@ -140,12 +150,17 @@ export function joinRoom<Msg, Presence, State = unknown>(
       session.on("peers", (next) => {
         if (phase === "host") setPeers(next);
       }),
+      // A player who joined held a newer state than this host did, and the room goes on from theirs.
+      session.on("state", (state) => {
+        held = state;
+        version = session.version;
+        emit("state", state);
+      }),
       session.on("status", (next) => {
         if (next === "closed") return;
         if (next === "connected" && phase === "claiming") {
           phase = "host";
           inRoom = true;
-          if (held !== undefined) session.setState(held);
           emit("role", "host");
           setPeers(session.peers);
         }
@@ -196,6 +211,9 @@ export function joinRoom<Msg, Presence, State = unknown>(
     get state() {
       return held;
     },
+    get version() {
+      return version;
+    },
     send(msg, to) {
       assertOpen();
       return phase === "claiming" ? false : inner.send(msg, to);
@@ -206,8 +224,10 @@ export function joinRoom<Msg, Presence, State = unknown>(
     },
     setState(state) {
       assertOpen();
-      hosting("set the state").setState(state);
+      const session = hosting("set the state");
+      session.setState(state);
       held = state;
+      version = session.version;
     },
     remove(peer, reason) {
       assertOpen();

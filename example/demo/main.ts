@@ -87,8 +87,14 @@ const options = {
   parsePresence,
 };
 
+/** `?resume=7` enters holding a game at its seventh turn, as a browser that kept one from before would. */
+const kept = Number(params.get("resume"));
 const elected: RoomSession<DemoMsg, Cursor, Game> | null = elect
-  ? joinRoom<DemoMsg, Cursor, Game>({ ...options, create: !params.has("nocreate") })
+  ? joinRoom<DemoMsg, Cursor, Game>({
+      ...options,
+      create: !params.has("nocreate"),
+      ...(kept > 0 && { resume: { state: { turn: kept, hands: {}, deck: [] }, version: kept } }),
+    })
   : null;
 const fixedHost: HostSession<DemoMsg, Cursor, Game> | null =
   role === "host"
@@ -116,7 +122,7 @@ const state: DemoState = {
   cursors: {},
   cursorUpdates: 0,
   errors: [],
-  game: undefined,
+  game: session.state,
   games: [],
   rooms: null,
 };
@@ -186,6 +192,7 @@ elected?.on("role", (next) => {
   state.role = next;
   state.roles.push(next);
   state.game = elected.state;
+  if (elected.state !== undefined) state.games.push(elected.state);
   log(`now the ${next}`);
   render();
 });

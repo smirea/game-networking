@@ -384,7 +384,12 @@ describe("removing a player", () => {
 describe("a room that elects its host", () => {
   type Elected = Recorded<RoomSession<Msg, Cursor, any>> & { roles: string[] };
 
-  function enter(net: MemoryTransport, id: PeerId, create = true): Elected {
+  function enter(
+    net: MemoryTransport,
+    id: PeerId,
+    create = true,
+    resume?: { state: unknown; version: number },
+  ): Elected {
     const session = joinRoom<Msg, Cursor, any>({
       selfId: id,
       name: `${id} name`,
@@ -393,6 +398,7 @@ describe("a room that elects its host", () => {
       parseMsg,
       parsePresence,
       create,
+      ...(resume && { resume }),
     });
     const roles: string[] = [];
     session.on("role", (role) => roles.push(role));
@@ -454,6 +460,51 @@ describe("a room that elects its host", () => {
     await settle();
     expect(b.session.role).toBe("host");
     expect(a.session.status).toBe("connected");
+  });
+
+  test("a player alone in its room hosts it from the state it kept, and whoever joins holds that state", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE, true, { state: { turn: 4 }, version: 4 });
+    await settle();
+    expect(a.session.role).toBe("host");
+    expect(a.session.state).toEqual({ turn: 4 });
+    const b = enter(net, BOB);
+    await settle();
+    expect(b.states).toEqual([{ turn: 4 }]);
+    a.session.setState({ turn: 5 });
+    await settle();
+    expect(b.session.state).toEqual({ turn: 5 });
+    expect(b.session.version).toBe(5);
+  });
+
+  test("a host takes a newer state from a player who joins holding one, and the whole room goes on from it", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE, true, { state: { turn: 5 }, version: 5 });
+    await settle();
+    const c = enter(net, peerId("carol"));
+    await settle();
+    expect(c.session.state).toEqual({ turn: 5 });
+    const b = enter(net, BOB, true, { state: { turn: 15 }, version: 15 });
+    await settle();
+    expect(a.session.role).toBe("host");
+    expect(a.states).toEqual([{ turn: 15 }]);
+    expect([a, b, c].map((r) => r.session.state)).toEqual([{ turn: 15 }, { turn: 15 }, { turn: 15 }]);
+    a.session.setState({ turn: 16 });
+    await settle();
+    expect([b, c].map((r) => [r.session.state, r.session.version])).toEqual([
+      [{ turn: 16 }, 16],
+      [{ turn: 16 }, 16],
+    ]);
+  });
+
+  test("a player who joins holding an older state than the host's is brought up to the host's", async () => {
+    const net = createMemoryTransport();
+    const a = enter(net, ALICE, true, { state: { turn: 9 }, version: 9 });
+    await settle();
+    const b = enter(net, BOB, true, { state: { turn: 3 }, version: 3 });
+    await settle();
+    expect(a.states).toEqual([]);
+    expect(b.session.state).toEqual({ turn: 9 });
   });
 
   test("only the room's host sets its state", async () => {

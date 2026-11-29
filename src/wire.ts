@@ -4,7 +4,8 @@ import { MAX_FRAME_BYTES } from "./transport.ts";
 import { NetError, type PeerId, type PeerInfo } from "./types.ts";
 
 export type ReliableWire =
-  | { t: "hello"; name: string }
+  /** `seq` is the change the state this peer holds was left by, when it holds one. */
+  | { t: "hello"; name: string; seq?: number }
   | { t: "roster"; peers: PeerInfo[] }
   | { t: "msg"; d: unknown }
   /** The whole state, as it stood after the host's change number `seq`. */
@@ -13,6 +14,8 @@ export type ReliableWire =
   | { t: "patch"; seq: number; base: number; patch: Patch[] }
   /** A peer that cannot apply a patch asks for the whole state. */
   | { t: "resync" }
+  /** A host that learns a peer holds a newer state than its own asks for it, and the peer answers with `state`. */
+  | { t: "want" }
   | { t: "replaced" }
   | { t: "removed"; reason: string };
 
@@ -87,7 +90,10 @@ export function decodeLossy(frame: Uint8Array): LossyWire {
 
 function parseReliable(raw: unknown): ReliableWire {
   if (isRecord(raw)) {
-    if (raw.t === "hello" && typeof raw.name === "string") return { t: "hello", name: raw.name };
+    if (raw.t === "hello" && typeof raw.name === "string")
+      return isCount(raw.seq)
+        ? { t: "hello", name: raw.name, seq: raw.seq }
+        : { t: "hello", name: raw.name };
     if (raw.t === "roster" && Array.isArray(raw.peers) && raw.peers.every(isPeerInfo))
       return { t: "roster", peers: raw.peers };
     if (raw.t === "msg" && "d" in raw) return { t: "msg", d: raw.d };
@@ -102,6 +108,7 @@ function parseReliable(raw: unknown): ReliableWire {
     )
       return { t: "patch", seq: raw.seq, base: raw.base, patch: raw.patch };
     if (raw.t === "resync") return { t: "resync" };
+    if (raw.t === "want") return { t: "want" };
     if (raw.t === "replaced") return { t: "replaced" };
     if (raw.t === "removed" && typeof raw.reason === "string")
       return { t: "removed", reason: raw.reason };

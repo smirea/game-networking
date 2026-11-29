@@ -26,8 +26,22 @@ import {
 /** Long enough for a `replaced` or `removed` notice to flush before the host tears the link down. */
 const NOTICE_GRACE_MS = 1_000;
 
+/** A state with the number of changes it has been through. */
+export type Kept<State> = { state: State; version: number };
+
 export function createHost<Msg, Presence, State = unknown, View = State>(
   options: HostOptions<Msg, Presence, State, View>,
+): HostSession<Msg, Presence, State> {
+  return hostSession(options, {});
+}
+
+/**
+ * `createHost`, with what a room that elects its host adds: it starts from the state this client `resume`s, and it
+ * `adopt`s a newer state from any peer that holds one, so that the room goes on from the newest state anyone has.
+ */
+export function hostSession<Msg, Presence, State, View>(
+  options: HostOptions<Msg, Presence, State, View>,
+  extra: { resume?: Kept<State> | undefined; adopt?: (raw: unknown) => State },
 ): HostSession<Msg, Presence, State> {
   const config = resolveOptions(options);
   const { selfId, room, transport } = config;
@@ -43,8 +57,8 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
   const unjoined = new Set<Link>();
 
   /** `seq` counts the changes to the state. Each peer is remembered by the last one it was sent and what it showed. */
-  let held: { state: State } | null = null;
-  let seq = 0;
+  let held: { state: State } | null = extra.resume ? { state: extra.resume.state } : null;
+  let seq = extra.resume?.version ?? 0;
   const sent = new Map<PeerId, { seq: number; view: unknown }>();
   /** Peers that mirror the same state are sent the same frames, worked out once. */
   let shared: {
@@ -122,13 +136,34 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
         roster.set(id, { id, name: wire.name, connected: true });
         sent.delete(id);
         const peers = sendRoster();
-        sendState(id, link);
+        if (extra.adopt && wire.seq !== undefined && wire.seq > seq)
+          sendFrames(encodeReliable({ t: "want" }), link);
+        else sendState(id, link);
         core.emit("peers", peers);
         return;
       }
       if (links.get(id) !== link) return;
       if (wire.t === "msg") core.deliverMessage(wire.d, id);
-      else if (wire.t === "resync") {
+      else if (wire.t === "state") {
+        if (!extra.adopt || wire.seq <= seq) return sendState(id, link);
+        let state: State;
+        try {
+          state = extra.adopt(wire.state);
+        } catch (error) {
+          core.report(
+            new NetError("invalid-state", `Dropped a state from ${id} that failed parsing`, {
+              cause: error,
+            }),
+          );
+          return sendState(id, link);
+        }
+        held = { state };
+        seq = wire.seq;
+        sent.clear();
+        if (!view) sent.set(id, { seq, view: state });
+        for (const [otherId, other] of links) sendState(otherId, other);
+        core.emit("state", state);
+      } else if (wire.t === "resync") {
         sent.delete(id);
         sendState(id, link);
       } else throw new NetError("protocol", `Unexpected ${wire.t} from peer ${id}`);
@@ -190,6 +225,9 @@ export function createHost<Msg, Presence, State = unknown, View = State>(
     },
     get state() {
       return held?.state;
+    },
+    get version() {
+      return seq;
     },
     send(msg, to) {
       core.assertOpen();
@@ -262,6 +300,14 @@ function dismiss(link: Link, notice: ReliableWire) {
 export function joinHost<Msg, Presence, State = unknown>(
   options: PeerOptions<Msg, Presence, State>,
 ): Session<Msg, Presence, State> {
+  return peerSession(options, {});
+}
+
+/** `joinHost`, holding from the start the state this client `resume`s, which it offers to a host that has an older one. */
+export function peerSession<Msg, Presence, State>(
+  options: PeerOptions<Msg, Presence, State>,
+  extra: { resume?: Kept<State> | undefined },
+): Session<Msg, Presence, State> {
   const config = resolveOptions(options);
   const { selfId, room, transport } = config;
   const parseState = options.parseState ?? ((raw: unknown) => raw as State);
@@ -269,8 +315,12 @@ export function joinHost<Msg, Presence, State = unknown>(
   const core = createCore<Msg, Presence, State>(config);
   const stop = new AbortController();
   let link: Link | null = null;
-  /** The state as the host's change `seq` left it. NaN once the link it came on is gone, so only a whole state is taken next. */
-  let mirror: { seq: number; state: State } | null = null;
+  /** The state as change `seq` left it. */
+  let mirror: { seq: number; state: State } | null = extra.resume
+    ? { seq: extra.resume.version, state: frozen(extra.resume.state) }
+    : null;
+  /** Whether `mirror` came over the link that is up. Until it has, only a whole state is taken. */
+  let synced = false;
   /** True from asking the host for the whole state until it arrives, so it is asked for once. */
   let asked = false;
 
@@ -297,10 +347,11 @@ export function joinHost<Msg, Presence, State = unknown>(
         );
       }
       mirror = { seq: wire.seq, state: frozen(state) };
+      synced = true;
       asked = false;
     } else {
       let next: State | undefined;
-      if (mirror && wire.base === mirror.seq) {
+      if (mirror && synced && wire.base === mirror.seq) {
         try {
           next = frozen(applyPatches(mirror.state, wire.patch));
         } catch (error) {
@@ -349,6 +400,13 @@ export function joinHost<Msg, Presence, State = unknown>(
               core.emit("peers", wire.peers);
             } else if (wire.t === "msg") core.deliverMessage(wire.d, host.remoteId);
             else if (wire.t === "state" || wire.t === "patch") onState(wire, host);
+            else if (wire.t === "want") {
+              if (mirror)
+                sendFrames(
+                  encodeReliable({ t: "state", seq: mirror.seq, state: mirror.state }),
+                  host,
+                );
+            }
             else if (wire.t === "replaced")
               fail(new NetError("replaced", `${selfId} connected from another tab`));
             else if (wire.t === "removed") fail(new NetError("removed", wire.reason));
@@ -370,9 +428,12 @@ export function joinHost<Msg, Presence, State = unknown>(
       return;
     }
     link = current;
-    if (mirror) mirror = { seq: Number.NaN, state: mirror.state };
+    synced = false;
     asked = false;
-    sendFrames(encodeReliable({ t: "hello", name: config.name }), current);
+    sendFrames(
+      encodeReliable({ t: "hello", name: config.name, ...(mirror && { seq: mirror.seq }) }),
+      current,
+    );
     core.setStatus("connected");
     await lost;
     if (stop.signal.aborted) return;
@@ -411,6 +472,9 @@ export function joinHost<Msg, Presence, State = unknown>(
     },
     get state() {
       return mirror?.state;
+    },
+    get version() {
+      return mirror?.seq ?? 0;
     },
     send(msg, to) {
       core.assertOpen();

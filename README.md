@@ -74,7 +74,7 @@ const session = joinHost<GameMsg, Cursor, PlayerView>(options);
 
 A transport is a whole deployment and a session is one room in it. Rooms are independent: each has its own host, roster and state.
 
-- `createRoomCode()` makes a four-letter code from letters and digits that are hard to confuse; `createRoomCode(6)` makes a longer one. Nothing reserves a code. A host that gets `host-taken` makes another.
+- `createRoomCode()` makes a code of four capital letters, without I and O; `createRoomCode(6)` makes a longer one. Nothing reserves a code. A host that gets `host-taken` makes another.
 - A room exists while someone hosts it. A peer that joins a room nobody hosts gets a `no-host` error and goes on waiting, so a lobby can say "no game in room KQXM" or "waiting for the host".
 - `host.publish(info)` puts the room on the room list with any JSON the game wants to show (a title, the players, the phase), and `host.publish(null)` takes it off. `transport.watchRooms((rooms) => ...)` gives a lobby the list, now and after every change. A room nobody published is joined by its name alone.
 - `host.remove(peer, reason)` takes a player out of the room. Their session ends with a `removed` error carrying the reason, and they leave the roster. It is also how a game enforces a full table or a closed lobby, and how the host forgets a player who is gone for good.
@@ -108,7 +108,14 @@ session.on("message", (msg, from) => {
 - If the next in line is gone too, the one after takes over three seconds later, and so on down the roster. The Worker lets exactly one claim win, so two players never host one room.
 - `session.role` and the `role` event say whether this browser hosts right now. `setState`, `remove` and `publish` throw on a peer. A game that lists its room calls `publish` again when it becomes the host.
 - Every player must hold the whole state to be able to host, so such a room takes no `view`: the game hides what it must in its own UI. And a room is either elected or fixed: every player in it uses `joinRoom`, or none does.
-- The new host starts from the last state *it* was sent. If it had dropped out a moment before the host did, the room goes back the moves it missed. A player who enters an empty room with nothing, such as a lone host reloading, hosts it from nothing unless the game restores a state of its own.
+- The room goes on from the newest state anyone in it holds. A new host starts from the state it held as a peer, and takes a newer one from any player who joins holding it: `session.version` counts the changes a state has been through, across every host the room has had, and the highest wins. When that happens the host gets a `state` event, the only time a host does.
+- Nothing outside the players' browsers keeps the game, so a game stores `session.state` and `session.version` as they change and hands them back as `resume` after a reload. A player alone in a room then hosts it again from where it was, and a room that everyone left at once (phones locking) comes back at its newest state whoever returns first.
+
+```ts
+const session = joinRoom<GameMsg, Cursor, GameState>({ ...options, resume: stored(room) });
+const keep = () => store(room, { state: session.state, version: session.version });
+session.on("state", keep); // and after every `setState`
+```
 
 ## Behavior
 

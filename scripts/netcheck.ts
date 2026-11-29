@@ -207,11 +207,13 @@ try {
   });
 
   await step("a peer that reloads comes back as the same player, holding the state", async () => {
+    const rosterOf = () => host.page.evaluate(() => demo.state.peers.map((peer) => peer.id).join());
+    const before = await rosterOf();
     await alice.page.reload();
     await connected(alice, ["host", "alice", "bob"]);
     await holds(alice, game);
-    const roster = await host.page.evaluate(() => demo.state.peers.map((peer) => peer.id).join());
-    if (roster !== "host,alice,bob") throw new Error(`the roster is ${roster}`);
+    const roster = await rosterOf();
+    if (roster !== before) throw new Error(`the roster was ${before} and is ${roster}`);
     await play(host, { ...game, turn: 31 });
     await holds(alice, game);
   });
@@ -345,6 +347,21 @@ try {
     await connected(last!, [heir!.id, last!.id]);
     await holds(last!, gold);
     e2 = heir!;
+  });
+
+  await step("a host takes a newer state from a browser that joins holding one", async () => {
+    const stale = await open({ id: "stale", room: "silver", elect: "1", resume: "5" });
+    await hosts(stale);
+    await holds(stale, { turn: 5, hands: {}, deck: [] });
+    const fresh = await open({ id: "fresh", room: "silver", elect: "1", resume: "15" });
+    for (const tab of [stale, fresh]) {
+      await connected(tab, ["stale", "fresh"]);
+      await holds(tab, { turn: 15, hands: {}, deck: [] });
+    }
+    await stale.page.evaluate(() => demo.setGame({ turn: 16, hands: {}, deck: [] }));
+    await holds(fresh, { turn: 16, hands: {}, deck: [] });
+    await stale.close();
+    await fresh.close();
   });
 
   await step("a browser that may not start a room waits in an empty one", async () => {
