@@ -1,6 +1,6 @@
 {
   "name": "@stefan.inc/game-networking",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Peer-to-peer networking for small browser games among friends: one player hosts and owns the state, the others connect to it over WebRTC, and a Cloudflare Worker only introduces them.",
   "keywords": [
     "board-game",
