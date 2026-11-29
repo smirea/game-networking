@@ -20,7 +20,8 @@
 - `src/webrtc.ts` is the real transport and `src/memory.ts` the in-process one. Both implement rooms, the room list and takeover, so whatever a session does can be tested in-process. A change to one transport's behavior is made in both.
 - `src/wire.ts` is what crosses a link; `src/signal-protocol.ts` is what crosses the signaling socket, and it is pure types and constants because the Worker checks it without the DOM.
 - `src/patch.ts` is the JSON diff the state travels as.
-- `src/worker/index.ts` is the signaling Worker's side: `handleSignal` and the `SignalHub` Durable Object, one for every room of a deployment. It keeps all it knows in socket tags and attachments and stores nothing. It is type-checked against the Workers runtime by its own `tsconfig.json`.
+- `src/report-protocol.ts` is the finished-game id format (`createGameId`, `isGameId`) and `handleGameReport` (`PUT <prefix>/<id>`), pure Fetch API so both Workers and Bun servers can mount it; `src/report.ts` is `createGameReporter`, the persistent browser outbox with retries and `observe` for sessions.
+- `src/worker/index.ts` is the signaling Worker's side: `handleSignal`, the `SignalHub` Durable Object (one for every room of a deployment, keeping all it knows in socket tags and attachments), and the re-exported `handleGameReport` / `createGameId` / `isGameId` helpers. It is type-checked against the Workers runtime by its own `tsconfig.json`.
 - `example/` is a deployable Worker that only signals, and the demo page. `scripts/stack.ts` runs both locally on free ports.
 
 # Checks and tests

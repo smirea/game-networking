@@ -183,11 +183,21 @@ export type HostOptions<Msg, Presence, State, View> = SessionOptions<Msg, Presen
   view?: (state: State, peer: PeerId) => View;
   /** Host the room even when another client is hosting it, such as a host that vanished without closing. */
   takeover?: boolean;
+  /**
+   * Called with every state this client holds (set as host, adopted from a peer, or resumed). Pair with
+   * `reporter.observe(...)` so every browser reports a finished game through its persistent outbox.
+   */
+  report?: (state: State) => void;
 };
 
 export type PeerOptions<Msg, Presence, State> = SessionOptions<Msg, Presence> & {
   /** Boundary validation of a whole state from the host. Throws on bad input. Changes after it are not checked. */
   parseState?: (raw: unknown) => State;
+  /**
+   * Called with every state this client holds (received from the host or resumed). Pair with `reporter.observe(...)`
+   * so every browser reports a finished game through its persistent outbox.
+   */
+  report?: (state: State) => void;
 };
 
 export type RoomOptions<Msg, Presence, State> = PeerOptions<Msg, Presence, State> & {

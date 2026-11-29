@@ -24,7 +24,9 @@ export function joinRoom<Msg, Presence, State = unknown>(
   options: RoomOptions<Msg, Presence, State>,
 ): RoomSession<Msg, Presence, State> {
   type Events = RoomEvents<Msg, Presence, State>;
-  const { create = true, parseState, resume, ...shared } = options;
+  const { create = true, parseState, report: reportState, resume, ...shared } = options;
+  if (reportState !== undefined && typeof reportState !== "function")
+    throw new TypeError("report must be a function");
   const { selfId } = shared;
 
   const handlers: { [E in keyof Events]: Set<Events[E]> } = {
@@ -109,6 +111,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
       session.on("state", (state) => {
         held = state;
         version = session.version;
+        reportState?.(state);
         emit("state", state);
       }),
       session.on("status", (next) => {
@@ -154,6 +157,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
       session.on("state", (state) => {
         held = state;
         version = session.version;
+        reportState?.(state);
         emit("state", state);
       }),
       session.on("status", (next) => {
@@ -193,6 +197,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
 
   follow();
   peers = inner!.peers;
+  if (held !== undefined) reportState?.(held);
 
   return {
     selfId,
@@ -225,9 +230,11 @@ export function joinRoom<Msg, Presence, State = unknown>(
     setState(state) {
       assertOpen();
       const session = hosting("set the state");
+      if (held === state) return;
       session.setState(state);
       held = state;
       version = session.version;
+      reportState?.(state);
     },
     remove(peer, reason) {
       assertOpen();

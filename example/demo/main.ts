@@ -1,10 +1,13 @@
 import {
+  createGameId,
+  createGameReporter,
   createHost,
   createWebRtcTransport,
   joinHost,
   joinRoom,
   peerId,
   type ConnectionStatus,
+  type GameReporter,
   type HostSession,
   type NetErrorCode,
   type PeerId,
@@ -17,7 +20,13 @@ import {
 export type DemoMsg = { kind: "seq"; n: number } | { kind: "blob"; text: string };
 export type Cursor = { x: number; y: number };
 /** A game with something to hide: with `?view=1` the host sends each player only its own hand. */
-export type Game = { turn: number; hands: Record<string, number[]>; deck: number[] };
+export type Game = {
+  turn: number;
+  hands: Record<string, number[]>;
+  deck: number[];
+  gameId?: string;
+  over?: boolean;
+};
 
 export type DemoState = {
   /** With `?elect=1` the room elects its host, and this changes as this browser starts or stops hosting it. */
@@ -45,6 +54,8 @@ export type Demo = {
   hasBlob(size: number, seed: number, from: string): boolean;
   seqFrom(from: string): number[];
   setGame(game: Game): void;
+  createGameId(room?: string): string;
+  pendingReports(): number;
   publish(info: unknown): void;
   remove(id: string, reason?: string): void;
   close(): void;
@@ -87,6 +98,19 @@ const options = {
   parsePresence,
 };
 
+const reporter: GameReporter<{ turn: number }> | null = params.has("report")
+  ? createGameReporter<{ turn: number }>({
+      url: "/api/games",
+      storageKey: `demo-reports:${selfId}`,
+      retryMs: 400,
+    })
+  : null;
+const reportGame = reporter
+  ? reporter.observe<Game>((game) =>
+      game.gameId && game.over ? { id: game.gameId, entry: { turn: game.turn } } : null,
+    )
+  : undefined;
+
 /** `?resume=7` enters holding a game at its seventh turn, as a browser that kept one from before would. */
 const kept = Number(params.get("resume"));
 const elected: RoomSession<DemoMsg, Cursor, Game> | null = elect
@@ -94,6 +118,7 @@ const elected: RoomSession<DemoMsg, Cursor, Game> | null = elect
       ...options,
       create: !params.has("nocreate"),
       ...(kept > 0 && { resume: { state: { turn: kept, hands: {}, deck: [] }, version: kept } }),
+      ...(reportGame && { report: reportGame }),
     })
   : null;
 const fixedHost: HostSession<DemoMsg, Cursor, Game> | null =
@@ -250,6 +275,8 @@ const demo: Demo = {
   seqFrom: (from) =>
     state.received.flatMap((r) => (r.from === from && r.msg.kind === "seq" ? [r.msg.n] : [])),
   setGame,
+  createGameId,
+  pendingReports: () => reporter?.pending.length ?? 0,
   publish(info) {
     asHost("publish its room").publish(info);
   },
@@ -258,6 +285,7 @@ const demo: Demo = {
   },
   close() {
     stopWatching();
+    reporter?.close();
     session.close();
   },
 };

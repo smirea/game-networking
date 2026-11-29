@@ -1,4 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
+export {
+  DEFAULT_MAX_REPORT_BYTES,
+  GAME_ID_PATTERN,
+  createGameId,
+  handleGameReport,
+  isGameId,
+  type GameReportHandlerOptions,
+} from "../report-protocol.ts";
 import {
   DEFAULT_ROOM,
   ID_PATTERN,

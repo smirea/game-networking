@@ -117,6 +117,37 @@ const keep = () => store(room, { state: session.state, version: session.version 
 session.on("state", keep); // and after every `setState`
 ```
 
+## Finished-game reporting
+
+In a peer-to-peer game the server never sees moves, so the browsers themselves log a finished game:
+
+1. Generate a shared id with `createGameId(room)` when a game starts and keep it in the room's state.
+2. Create one `createGameReporter` per browser (backed by storage) and pass `report: reporter.observe((state) => ...)` to `joinRoom`, `createHost`, or `joinHost`.
+3. Every browser queues the finished game in storage before sending `PUT <url>/<id>`, skips ids it already queued or delivered, retries across reloads and `online` events on transient failures, and drops permanent `4xx` rejections.
+4. On the server (Cloudflare Worker or Bun), mount `handleGameReport(request, { parse, save })` with an idempotent `save` (such as `INSERT ... ON CONFLICT DO NOTHING` on `id`), so whichever player delivers it first wins and the rest are silent no-ops.
+
+```ts
+import { createGameId, createGameReporter, joinRoom } from "@stefan.inc/game-networking";
+
+const reporter = createGameReporter<GameHistoryEntry>({ url: "/api/games" });
+const session = joinRoom<GameMsg, null, RoomState>({
+  ...options,
+  report: reporter.observe((state) =>
+    state.gameId && state.over ? { id: state.gameId, entry: summarize(state) } : null,
+  ),
+});
+```
+
+```ts
+import { handleGameReport } from "@stefan.inc/game-networking/worker";
+
+const reported = await handleGameReport(request, {
+  parse: (raw, id) => parseHistoryEntry(raw, id),
+  save: (id, entry) => db.insert(games).values({ id, entry: JSON.stringify(entry) }).onConflictDoNothing(),
+});
+if (reported) return reported;
+```
+
 ## Behavior
 
 - `peers` carries the full roster, host included, in the same order on every client. A player who drops stays in the list with `connected: false` until the host removes them.

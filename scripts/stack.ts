@@ -1,4 +1,5 @@
 import index from "../example/demo/index.html";
+import { handleGameReport } from "../src/index.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 
@@ -56,16 +57,43 @@ export async function startStack(options: { signalPort?: number; demoPort?: numb
   };
   let wrangler = await startSignal();
   const signal = `ws://127.0.0.1:${signalPort}`;
+  const reports = new Map<string, unknown>();
+  let reportCalls = 0;
+  let reportsDown = false;
   const demo = Bun.serve({
     hostname: "127.0.0.1",
     port: options.demoPort ?? 0,
     development: false,
     routes: { "/": index },
+    async fetch(request) {
+      if (new URL(request.url).pathname.startsWith("/api/games/")) {
+        reportCalls += 1;
+        if (reportsDown) return new Response("unavailable", { status: 503 });
+        const response = await handleGameReport(request, {
+          parse: (raw) => {
+            if (typeof raw !== "object" || raw === null) throw new Error("Invalid report");
+            return raw;
+          },
+          save: (id, entry) => {
+            if (!reports.has(id)) reports.set(id, entry);
+          },
+        });
+        if (response) return response;
+      }
+      return new Response("Not found", { status: 404 });
+    },
   });
 
   return {
     signal,
     secret,
+    reports,
+    get reportCalls() {
+      return reportCalls;
+    },
+    setReportsDown(down: boolean) {
+      reportsDown = down;
+    },
     demoUrl(player: Record<string, string>) {
       const url = new URL(demo.url);
       url.search = new URLSearchParams({ signal, secret, ...player }).toString();

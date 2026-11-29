@@ -1,5 +1,21 @@
 export { createMemoryTransport, type MemoryTransport } from "./memory.ts";
 export { applyPatches, diff, frozen, type Patch } from "./patch.ts";
+export {
+  DEFAULT_MAX_REPORT_BYTES,
+  GAME_ID_PATTERN,
+  createGameId,
+  handleGameReport,
+  isGameId,
+  type GameReportHandlerOptions,
+} from "./report-protocol.ts";
+export {
+  createGameReporter,
+  type GameReport,
+  type GameReporter,
+  type GameReporterOptions,
+  type ReportOutcome,
+  type ReportStorage,
+} from "./report.ts";
 export { joinRoom } from "./room.ts";
 export { createHost, joinHost } from "./session.ts";
 export { DEFAULT_ROOM, MAX_ROOM_INFO_LENGTH, type RoomListing } from "./signal-protocol.ts";

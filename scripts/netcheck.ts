@@ -374,6 +374,53 @@ try {
     await guest.close();
   });
 
+  await step("every browser reports a finished game under its shared id and the server keeps one copy", async () => {
+    const r1 = await open({ id: "rep1", room: "bronze", elect: "1", report: "1" });
+    await hosts(r1);
+    const r2 = await open({ id: "rep2", room: "bronze", elect: "1", report: "1" });
+    for (const tab of [r1, r2]) await connected(tab, ["rep1", "rep2"]);
+
+    const gameId = await r1.page.evaluate(() => {
+      const id = demo.createGameId("bronze");
+      demo.setGame({ turn: 9, hands: {}, deck: [], gameId: id, over: true });
+      return id;
+    });
+    for (const tab of [r1, r2]) {
+      await until(tab, "outbox to flush", () => demo.pendingReports() === 0);
+    }
+    for (let tries = 0; tries < 40 && stack.reportCalls < 2; tries++) await Bun.sleep(50);
+    if (stack.reportCalls < 2) throw new Error(`expected both browsers to report, got ${stack.reportCalls} calls`);
+    if (stack.reports.size !== 1 || JSON.stringify(stack.reports.get(gameId)) !== JSON.stringify({ turn: 9 })) {
+      throw new Error(`unexpected stored reports: ${JSON.stringify([...stack.reports.entries()])}`);
+    }
+    await r1.close();
+    await r2.close();
+  });
+
+  await step("a finished game queued while the server is down survives a reload and flushes on recovery", async () => {
+    stack.setReportsDown(true);
+    const solo = await open({ id: "outbox", room: "copper", elect: "1", report: "1" });
+    await hosts(solo);
+    const gameId = await solo.page.evaluate(() => {
+      const id = demo.createGameId("copper");
+      demo.setGame({ turn: 12, hands: {}, deck: [], gameId: id, over: true });
+      return id;
+    });
+    await until(solo, "report queued in outbox", () => demo.pendingReports() === 1);
+    if (stack.reports.has(gameId)) throw new Error("report should not be stored while server is down");
+
+    await solo.page.reload();
+    await hosts(solo);
+    await until(solo, "queued report survives reload", () => demo.pendingReports() === 1);
+
+    stack.setReportsDown(false);
+    await until(solo, "queued report flushes after recovery", () => demo.pendingReports() === 0);
+    if (JSON.stringify(stack.reports.get(gameId)) !== JSON.stringify({ turn: 12 })) {
+      throw new Error(`expected recovered report ${gameId}, got ${JSON.stringify([...stack.reports.entries()])}`);
+    }
+    await solo.close();
+  });
+
   console.log(`\n${steps} checks held.`);
 } catch (error) {
   console.error(`\n✗ ${error instanceof Error ? error.message : String(error)}`);

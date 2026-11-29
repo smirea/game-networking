@@ -19,5 +19,5 @@
     "types": ["@cloudflare/workers-types"],
     "verbatimModuleSyntax": true
   },
-  "include": [".", "../signal-protocol.ts", "../../example/worker.ts"]
+  "include": [".", "../signal-protocol.ts", "../report-protocol.ts", "../../example/worker.ts"]
 }

@@ -45,9 +45,11 @@ export function hostSession<Msg, Presence, State, View>(
 ): HostSession<Msg, Presence, State> {
   const config = resolveOptions(options);
   const { selfId, room, transport } = config;
-  const { view } = options;
+  const { view, report } = options;
   if (view !== undefined && typeof view !== "function")
     throw new TypeError("view must be a function");
+  if (report !== undefined && typeof report !== "function")
+    throw new TypeError("report must be a function");
   const core = createCore<Msg, Presence, State>(config);
   const roster = new Map<PeerId, PeerInfo>([
     [selfId, { id: selfId, name: config.name, connected: true }],
@@ -162,6 +164,7 @@ export function hostSession<Msg, Presence, State, View>(
         sent.clear();
         if (!view) sent.set(id, { seq, view: state });
         for (const [otherId, other] of links) sendState(otherId, other);
+        report?.(state);
         core.emit("state", state);
       } else if (wire.t === "resync") {
         sent.delete(id);
@@ -212,6 +215,7 @@ export function hostSession<Msg, Presence, State, View>(
   );
 
   core.peers = [...roster.values()];
+  if (held) report?.(held.state);
 
   const session: HostSession<Msg, Presence, State> = {
     role: "host",
@@ -251,6 +255,7 @@ export function hostSession<Msg, Presence, State, View>(
       held = { state };
       seq++;
       for (const [id, link] of links) sendState(id, link);
+      report?.(state);
     },
     remove(peer, reason = "The host removed you from the room") {
       core.assertOpen();
@@ -312,6 +317,9 @@ export function peerSession<Msg, Presence, State>(
   const { selfId, room, transport } = config;
   const parseState = options.parseState ?? ((raw: unknown) => raw as State);
   if (typeof parseState !== "function") throw new TypeError("parseState must be a function");
+  const { report } = options;
+  if (report !== undefined && typeof report !== "function")
+    throw new TypeError("report must be a function");
   const core = createCore<Msg, Presence, State>(config);
   const stop = new AbortController();
   let link: Link | null = null;
@@ -319,6 +327,7 @@ export function peerSession<Msg, Presence, State>(
   let mirror: { seq: number; state: State } | null = extra.resume
     ? { seq: extra.resume.version, state: frozen(extra.resume.state) }
     : null;
+  if (mirror) report?.(mirror.state);
   /** Whether `mirror` came over the link that is up. Until it has, only a whole state is taken. */
   let synced = false;
   /** True from asking the host for the whole state until it arrives, so it is asked for once. */
@@ -369,6 +378,7 @@ export function peerSession<Msg, Presence, State>(
       }
       mirror = { seq: wire.seq, state: next };
     }
+    report?.(mirror.state);
     core.emit("state", mirror.state);
   };
 
