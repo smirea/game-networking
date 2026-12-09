@@ -12,6 +12,7 @@ import {
   ID_PATTERN,
   KEEPALIVE,
   MAX_ROOM_INFO_LENGTH,
+  PASS_HASH_PATTERN,
   SignalClose,
   type ClientMessage,
   type IceServer,
@@ -30,7 +31,14 @@ export type SignalEnv = {
   TURN_KEY_API_TOKEN?: string;
 };
 
-type Member = { role: "host" | "peer"; room: string; id: string; at: number; info: unknown };
+type Member = {
+  role: "host" | "peer";
+  room: string;
+  id: string;
+  at: number;
+  pass: string | null;
+  info: unknown;
+};
 type Attachment = Member | { role: "watch" };
 
 /** How long the relay credentials handed to players work, and how long one set is handed out before a new one is made. */
@@ -103,6 +111,7 @@ export class SignalHub extends DurableObject<SignalEnv> {
 
     const room = url.searchParams.get("room") ?? DEFAULT_ROOM;
     const id = url.searchParams.get("id")!;
+    const pass = url.searchParams.get("pass") || null;
     // Fetched before anything below reads who is connected, so the rest runs without a pause in it.
     const servers = await this.iceServers();
 
@@ -115,9 +124,18 @@ export class SignalHub extends DurableObject<SignalEnv> {
       for (const other of this.ctx.getWebSockets(hostTag(room))) {
         if (other.readyState !== WebSocket.OPEN || member(other).id === id) continue;
         if (!this.alive(other)) end(other, SignalClose.gone, "gone");
-        else if (url.searchParams.has("takeover")) end(other, SignalClose.replaced, "replaced");
-        else return rejectSocket(SignalClose.hostTaken, `${member(other).id} is already hosting`);
+        else if (url.searchParams.has("takeover")) {
+          const otherPass = member(other).pass;
+          if (otherPass !== null && (!pass || !(await secretMatches(pass, otherPass))))
+            return rejectSocket(SignalClose.wrongPassword, "wrong password");
+          end(other, SignalClose.replaced, "replaced");
+        } else return rejectSocket(SignalClose.hostTaken, `${member(other).id} is already hosting`);
       }
+    } else {
+      const existingHost = this.host(room, closed);
+      const hostPass = existingHost ? member(existingHost).pass : null;
+      if (hostPass !== null && (!pass || !(await secretMatches(pass, hostPass))))
+        return rejectSocket(SignalClose.wrongPassword, "wrong password");
     }
     // One tab per player, and the newest wins. A tab that joins the room its own player hosts would close the
     // host and with it the game, so there it is the newcomer that is turned away.
@@ -131,12 +149,24 @@ export class SignalHub extends DurableObject<SignalEnv> {
       server,
       role === "host" ? ["host", hostTag(room), idTag(room, id)] : [peerTag(room), idTag(room, id)],
     );
-    server.serializeAttachment({ role, room, id, at: Date.now(), info: null } satisfies Attachment);
+    server.serializeAttachment({
+      role,
+      room,
+      id,
+      at: Date.now(),
+      pass,
+      info: null,
+    } satisfies Attachment);
     send(server, { t: "ice", servers });
 
     if (role === "host") {
       send(server, { t: "ready" });
-      for (const peer of this.open(peerTag(room))) send(peer, { t: "host", id });
+      for (const peer of this.open(peerTag(room))) {
+        const peerPass = member(peer).pass;
+        if (pass !== null && (!peerPass || !(await secretMatches(peerPass, pass))))
+          end(peer, SignalClose.wrongPassword, "wrong password");
+        else send(peer, { t: "host", id });
+      }
     } else {
       const host = this.host(room, closed);
       send(server, { t: "host", id: host ? member(host).id : null });
@@ -193,8 +223,8 @@ export class SignalHub extends DurableObject<SignalEnv> {
     return this.open("host")
       .filter((ws) => !except?.has(ws) && listed(ws) && this.alive(ws))
       .map((ws) => {
-        const { room, id, info } = member(ws);
-        return { room, host: id, info };
+        const { room, id, pass, info } = member(ws);
+        return { room, host: id, locked: pass !== null, info };
       })
       .sort((a, b) => (a.room < b.room ? -1 : 1));
   }
@@ -232,6 +262,10 @@ export async function handleSignal(
     )
   )
     return new Response("Expected a valid id and room", { status: 400 });
+
+  const pass = searchParams.get("pass");
+  if (pass !== null && !PASS_HASH_PATTERN.test(pass))
+    return new Response("Expected a valid pass digest", { status: 400 });
 
   if (!options.open) {
     if (!env.SIGNAL_SECRET)

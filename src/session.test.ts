@@ -74,7 +74,7 @@ function record<S extends Session<Msg, Cursor, any>>(session: S): Recorded<S> {
   return r;
 }
 
-type Where = { room?: string; takeover?: boolean };
+type Where = { room?: string; takeover?: boolean; password?: string };
 
 function host(net: MemoryTransport, id = HOST, where: Where = {}) {
   return record<HostSession<Msg, Cursor, any>>(
@@ -269,11 +269,76 @@ describe("rooms", () => {
     red.session.publish({ players: 1 });
     red.session.publish({ players: 2 });
     await settle();
-    expect(lists.at(-1)).toEqual([{ room: "red", host: HOST, info: { players: 2 } }]);
+    expect(lists.at(-1)).toEqual([{ room: "red", host: HOST, locked: false, info: { players: 2 } }]);
     red.session.close();
     await settle();
     expect(lists.at(-1)).toEqual([]);
     stop();
+  });
+
+  test("a password-protected room refuses peers without the matching password and reports locked in the room list", async () => {
+    const net = createMemoryTransport();
+    const lists: RoomListing[][] = [];
+    const stop = net.watchRooms((rooms) => lists.push(rooms));
+    const h = host(net, HOST, { room: "vault", password: "secret" });
+    h.session.publish({ title: "Vault" });
+    await settle();
+    expect(lists.at(-1)).toEqual([
+      { room: "vault", host: HOST, locked: true, info: { title: "Vault" } },
+    ]);
+
+    const wrong = peer(net, ALICE, { room: "vault", password: "nope" });
+    const blank = peer(net, BOB, { room: "vault" });
+    await settle();
+    expect(wrong.session.status).toBe("closed");
+    expect(wrong.errors.map((e) => e.code)).toEqual(["wrong-password"]);
+    expect(blank.session.status).toBe("closed");
+    expect(blank.errors.map((e) => e.code)).toEqual(["wrong-password"]);
+
+    const right = peer(net, peerId("carol"), { room: "vault", password: "secret" });
+    await settle();
+    expect(right.session.status).toBe("connected");
+    expect(connected(h)).toEqual([HOST, peerId("carol")]);
+    stop();
+  });
+
+  test("a peer waiting in an empty room is rejected when a host arrives with a different password", async () => {
+    const net = createMemoryTransport();
+    const waiting = peer(net, ALICE, { room: "late-vault", password: "wrong" });
+    await settle();
+    expect(waiting.session.status).toBe("connecting");
+    host(net, HOST, { room: "late-vault", password: "right" });
+    await settle();
+    expect(waiting.session.status).toBe("closed");
+    expect(waiting.errors.map((e) => e.code)).toEqual(["no-host", "wrong-password"]);
+  });
+
+  test("taking over a password-protected room requires the same password", async () => {
+    const net = createMemoryTransport();
+    const h = host(net, HOST, { room: "guarded", password: "secret" });
+    await settle();
+    const bad = host(net, ALICE, { room: "guarded", takeover: true, password: "wrong" });
+    await settle();
+    expect(bad.session.status).toBe("closed");
+    expect(bad.errors.map((e) => e.code)).toEqual(["wrong-password"]);
+    expect(h.session.status).toBe("connected");
+
+    const good = host(net, BOB, { room: "guarded", takeover: true, password: "secret" });
+    await settle();
+    expect(h.session.status).toBe("closed");
+    expect(good.session.status).toBe("connected");
+  });
+
+  test("a host or peer calling setName updates the roster across the room", async () => {
+    const { h, a, b } = await table();
+    a.session.setName("Alicia");
+    await settle();
+    expect(h.session.peers.find((p) => p.id === ALICE)?.name).toBe("Alicia");
+    expect(b.session.peers.find((p) => p.id === ALICE)?.name).toBe("Alicia");
+    h.session.setName("Captain");
+    await settle();
+    expect(a.session.peers.find((p) => p.id === HOST)?.name).toBe("Captain");
+    expect(b.session.peers.find((p) => p.id === HOST)?.name).toBe("Captain");
   });
 });
 
@@ -514,5 +579,36 @@ describe("a room that elects its host", () => {
     const b = enter(net, BOB);
     await settle();
     expect(() => b.session.setState({ turn: 1 })).toThrow("Only the room's host");
+  });
+
+  test("an elected room preserves its password across host failover", async () => {
+    const net = createMemoryTransport();
+    const opts = {
+      transport: net,
+      room: "secret-elected",
+      password: "pass",
+      parseMsg,
+      parsePresence,
+    };
+    const a = record(joinRoom<Msg, Cursor, any>({ ...opts, selfId: ALICE, name: "Alice" }));
+    await settle();
+    const b = record(joinRoom<Msg, Cursor, any>({ ...opts, selfId: BOB, name: "Bob" }));
+    await settle();
+    a.session.close();
+    await settle();
+    expect(b.session.role).toBe("host");
+
+    const intruder = record(
+      joinRoom<Msg, Cursor, any>({
+        ...opts,
+        password: "nope",
+        selfId: peerId("carol"),
+        name: "Carol",
+        create: false,
+      }),
+    );
+    await settle();
+    expect(intruder.session.status).toBe("closed");
+    expect(intruder.errors.map((e) => e.code)).toEqual(["wrong-password"]);
   });
 });

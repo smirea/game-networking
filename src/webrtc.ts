@@ -108,7 +108,12 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
       };
 
       const open = () => {
-        const params = { room, id: selfId, ...(takeover ? { takeover: "1" } : {}) };
+        const params = {
+          room,
+          id: selfId,
+          ...(takeover ? { takeover: "1" } : {}),
+          ...(listenOptions?.passHash ? { pass: listenOptions.passHash } : {}),
+        };
         takeover = false;
         socket = openSignalSocket(socketUrl("host", params), {
           message(msg) {
@@ -186,7 +191,7 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
       };
     },
 
-    connect(room, selfId, handlers, signal) {
+    connect(room, selfId, handlers, signal, connectOptions) {
       return new Promise<Link>((resolve, reject) => {
         const attempt = crypto.randomUUID();
         let settled = false;
@@ -233,7 +238,13 @@ export function createWebRtcTransport(options: WebRtcTransportOptions): Transpor
           connection.ready.then(() => finish(), finish);
         };
 
-        const socket = openSignalSocket(socketUrl("peer", { room, id: selfId }), {
+        const socket = openSignalSocket(
+          socketUrl("peer", {
+            room,
+            id: selfId,
+            ...(connectOptions?.passHash ? { pass: connectOptions.passHash } : {}),
+          }),
+          {
           message(msg) {
             if (msg.t === "ice") relays = msg.servers;
             else if (msg.t === "host" && !pc) {
@@ -413,6 +424,8 @@ function parseSignalUrl(value: string): URL {
 function closeError(code: number): NetError | null {
   if (code === SignalClose.unauthorized)
     return new NetError("unauthorized", "The signaling Worker rejected the secret");
+  if (code === SignalClose.wrongPassword)
+    return new NetError("wrong-password", "Wrong password for this room");
   if (code === SignalClose.hostTaken)
     return new NetError("host-taken", "Another client is already hosting this room");
   if (code === SignalClose.replaced)
@@ -458,6 +471,7 @@ function isRoomListings(value: unknown): value is RoomListing[] {
         entry !== null &&
         typeof entry.room === "string" &&
         typeof entry.host === "string" &&
+        typeof entry.locked === "boolean" &&
         "info" in entry,
     )
   );

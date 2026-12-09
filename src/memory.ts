@@ -15,7 +15,7 @@ export type MemoryTransport = Transport & {
   setCongested(id: PeerId, congested: boolean): void;
 };
 
-type HostEntry = { id: PeerId; handlers: ListenHandlers; info: unknown };
+type HostEntry = { id: PeerId; handlers: ListenHandlers; passHash: string | null; info: unknown };
 type Room = { host: HostEntry | null; waiters: Set<() => void> };
 type Pair = { ids: [PeerId, PeerId]; fail(): void };
 
@@ -38,7 +38,14 @@ export function createMemoryTransport(): MemoryTransport {
   const listing = (): RoomListing[] =>
     [...rooms].flatMap(([room, { host }]) =>
       host && host.info !== null
-        ? [{ room, host: host.id, info: JSON.parse(JSON.stringify(host.info)) }]
+        ? [
+            {
+              room,
+              host: host.id,
+              locked: host.passHash !== null,
+              info: JSON.parse(JSON.stringify(host.info)),
+            },
+          ]
         : [],
     );
   const announce = () => {
@@ -124,16 +131,28 @@ export function createMemoryTransport(): MemoryTransport {
     listen(name, selfId, handlers, options) {
       const room = roomOf(name);
       const sitting = room.host;
+      const passHash = options?.passHash ?? null;
       if (sitting && sitting.id !== selfId && !options?.takeover) {
         const taken = new NetError("host-taken", `${sitting.id} is already hosting ${name}`);
         queueMicrotask(() => handlers.fail(taken));
+        return { publish() {}, close() {} };
+      }
+      if (
+        sitting &&
+        sitting.id !== selfId &&
+        options?.takeover &&
+        sitting.passHash !== null &&
+        sitting.passHash !== passHash
+      ) {
+        const wrong = new NetError("wrong-password", "Wrong password for this room");
+        queueMicrotask(() => handlers.fail(wrong));
         return { publish() {}, close() {} };
       }
       if (sitting)
         queueMicrotask(() =>
           sitting.handlers.fail(new NetError("replaced", `${selfId} is hosting ${name} now`)),
         );
-      const entry: HostEntry = { id: selfId, handlers, info: null };
+      const entry: HostEntry = { id: selfId, handlers, passHash, info: null };
       room.host = entry;
       queueMicrotask(() => {
         if (room.host === entry) handlers.status("connected");
@@ -154,13 +173,15 @@ export function createMemoryTransport(): MemoryTransport {
       };
     },
 
-    async connect(name, selfId, handlers, signal) {
+    async connect(name, selfId, handlers, signal, options) {
       const room = roomOf(name);
       if (!room.host)
         queueMicrotask(() => {
           if (!room.host && !signal.aborted) handlers.noHost();
         });
       const target = await waitForHost(room, signal);
+      if (target.passHash !== null && target.passHash !== (options?.passHash ?? null))
+        throw new NetError("wrong-password", "Wrong password for this room");
       if (target.id === selfId)
         throw new NetError("replaced", `${selfId} is in ${name} as its host, from another tab`);
       const { hostEnd, peerEnd, attach } = createPair(target.id, selfId);

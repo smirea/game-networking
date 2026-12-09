@@ -76,7 +76,9 @@ A transport is a whole deployment and a session is one room in it. Rooms are ind
 
 - `createRoomCode()` makes a code of four capital letters, without I and O; `createRoomCode(6)` makes a longer one. Nothing reserves a code. A host that gets `host-taken` makes another.
 - A room exists while someone hosts it. A peer that joins a room nobody hosts gets a `no-host` error and goes on waiting, so a lobby can say "no game in room KQXM" or "waiting for the host".
-- `host.publish(info)` puts the room on the room list with any JSON the game wants to show (a title, the players, the phase), and `host.publish(null)` takes it off. `transport.watchRooms((rooms) => ...)` gives a lobby the list, now and after every change. A room nobody published is joined by its name alone.
+- `host.publish(info)` puts the room on the room list with any JSON the game wants to show (a title, the players, the phase), and `host.publish(null)` takes it off. `transport.watchRooms((rooms) => ...)` gives a lobby the list, now and after every change; each listing includes `locked: boolean` when the host set a room `password`. A room nobody published is joined by its name alone.
+- `password` on `createHost`, `joinHost`, or `joinRoom` protects an individual room with a player-chosen password (room-scoped SHA-256 hashed client-side and checked ephemerally by `SignalHub`, storing nothing). A peer with a wrong or missing password ends with a fatal `wrong-password` error before any WebRTC exchange begins.
+- `session.setName(name)` updates this player's display name on the roster for everyone in the room.
 - `host.remove(peer, reason)` takes a player out of the room. Their session ends with a `removed` error carrying the reason, and they leave the roster. It is also how a game enforces a full table or a closed lobby, and how the host forgets a player who is gone for good.
 
 ### When the host leaves
@@ -154,7 +156,7 @@ if (reported) return reported;
 - A peer that loses the host goes to `reconnecting`, tries again at once and then with backoff, until `close()`. A host that dies without closing is noticed in about 6 seconds, which is Chrome's ICE consent timeout plus the reconnect.
 - `send` from a peer always goes to the host. It returns false when the link is down and the message was dropped, so disable game actions unless `status` is `connected`.
 - Every value from the wire passes through `parseMsg`, `parsePresence` or `parseState` (a whole state only; the changes after it are applied as sent). A value that fails is dropped and reported as an `error` event with code `invalid-message`, `invalid-presence` or `invalid-state`.
-- These `error` codes are fatal and close the session: `unauthorized` (wrong secret), `host-taken` (another client hosts the room), `replaced` and `removed`.
+- These `error` codes are fatal and close the session: `unauthorized` (wrong secret), `wrong-password` (wrong room password), `host-taken` (another client hosts the room), `replaced` and `removed`.
 - One tab per player in a room. The same `selfId` connecting from a newer tab ends the older tab's session as `replaced`. The exception is a tab that joins the room its own player hosts: closing the host would end the game, so the newcomer is the one turned away.
 - Bad options throw from `createHost`, `joinHost` and `createWebRtcTransport`, not at the first send.
 

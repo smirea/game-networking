@@ -57,6 +57,7 @@ export type Demo = {
   createGameId(room?: string): string;
   pendingReports(): number;
   publish(info: unknown): void;
+  setName(name: string): void;
   remove(id: string, reason?: string): void;
   close(): void;
 };
@@ -93,6 +94,7 @@ const options = {
   selfId,
   name: params.get("name") ?? selfId,
   room: params.get("room") ?? undefined,
+  password: params.get("password") ?? undefined,
   transport,
   parseMsg,
   parsePresence,
@@ -279,6 +281,9 @@ const demo: Demo = {
   pendingReports: () => reporter?.pending.length ?? 0,
   publish(info) {
     asHost("publish its room").publish(info);
+  },
+  setName(name) {
+    session.setName(name);
   },
   remove(id, reason) {
     asHost("remove a player").remove(peerId(id), reason);

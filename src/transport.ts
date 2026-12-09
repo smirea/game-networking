@@ -34,6 +34,13 @@ export type ListenHandlers = {
 export type ListenOptions = {
   /** Host the room even when another client is hosting it. That client's session ends as `replaced`. */
   takeover?: boolean;
+  /** Room-scoped SHA-256 password hash required from peers joining this room. */
+  passHash?: string;
+};
+
+export type ConnectOptions = {
+  /** Room-scoped SHA-256 password hash for joining a password-protected room. */
+  passHash?: string;
 };
 
 export type Listener = {
@@ -64,6 +71,7 @@ export interface Transport {
     selfId: PeerId,
     handlers: ConnectHandlers,
     signal: AbortSignal,
+    options?: ConnectOptions,
   ): Promise<Link>;
   /** Calls `handler` with every listed room, now and after each change, until the function it returns is called. */
   watchRooms(handler: (rooms: RoomListing[]) => void): () => void;

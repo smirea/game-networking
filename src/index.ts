@@ -22,6 +22,7 @@ export { DEFAULT_ROOM, MAX_ROOM_INFO_LENGTH, type RoomListing } from "./signal-p
 export {
   MAX_FRAME_BYTES,
   type ConnectHandlers,
+  type ConnectOptions,
   type Lane,
   type Link,
   type LinkHandlers,

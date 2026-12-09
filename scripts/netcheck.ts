@@ -171,15 +171,60 @@ try {
       );
   });
 
-  const red = { room: "red", host: "host", info: { title: "Red table", players: 3 } };
+  const red = { room: "red", host: "host", locked: false, info: { title: "Red table", players: 3 } };
   await step("the room list shows the rooms whose host published them", async () => {
     await listed(carol, []);
     await host.page.evaluate((info) => demo.publish(info), red.info);
     await listed(carol, [red]);
     await blueHost.page.evaluate(() => demo.publish({ title: "Blue" }));
-    await listed(alice, [{ room: "blue", host: "blue-host", info: { title: "Blue" } }, red]);
+    await listed(alice, [
+      { room: "blue", host: "blue-host", locked: false, info: { title: "Blue" } },
+      red,
+    ]);
     await blueHost.page.evaluate(() => demo.publish(null));
     await listed(alice, [red]);
+  });
+
+  await step("a password-protected room reports locked, turns away wrong passwords, and admits matching peers", async () => {
+    const lockHost = await open({ role: "host", id: "lock-host", room: "vault", password: "opensesame" });
+    await until(lockHost, "vault host connected", () => demo.state.status === "connected");
+    await lockHost.page.evaluate(() => demo.publish({ title: "Vault" }));
+    await listed(carol, [
+      red,
+      { room: "vault", host: "lock-host", locked: true, info: { title: "Vault" } },
+    ]);
+    const intruder = await open({ role: "peer", id: "intruder", room: "vault", password: "wrong" });
+    await failed(intruder, "wrong-password");
+    await intruder.close();
+    const blank = await open({ role: "peer", id: "blank", room: "vault" });
+    await failed(blank, "wrong-password");
+    await blank.close();
+    const badTaker = await open({
+      role: "host",
+      id: "bad-taker",
+      room: "vault",
+      takeover: "1",
+      password: "wrong",
+    });
+    await failed(badTaker, "wrong-password");
+    await badTaker.close();
+    const guest = await open({ role: "peer", id: "guest", room: "vault", password: "opensesame" });
+    await connected(guest, ["lock-host", "guest"]);
+    await guest.page.evaluate(() => demo.setName("Guest Renamed"));
+    await until(
+      lockHost,
+      "guest rename reaches host",
+      () => demo.state.peers.find((peer) => peer.id === "guest")?.name === "Guest Renamed",
+    );
+    await lockHost.page.evaluate(() => demo.setName("Vault Keeper"));
+    await until(
+      guest,
+      "host rename reaches peer",
+      () => demo.state.peers.find((peer) => peer.id === "lock-host")?.name === "Vault Keeper",
+    );
+    await guest.close();
+    await lockHost.close();
+    await listed(carol, [red]);
   });
 
   await step("a second host, the host's own second tab and a wrong secret are all turned away", async () => {

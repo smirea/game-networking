@@ -6,6 +6,7 @@ import { NetError, type PeerId, type PeerInfo } from "./types.ts";
 export type ReliableWire =
   /** `seq` is the change the state this peer holds was left by, when it holds one. */
   | { t: "hello"; name: string; seq?: number }
+  | { t: "rename"; name: string }
   | { t: "roster"; peers: PeerInfo[] }
   | { t: "msg"; d: unknown }
   /** The whole state, as it stood after the host's change number `seq`. */
@@ -94,6 +95,8 @@ function parseReliable(raw: unknown): ReliableWire {
       return isCount(raw.seq)
         ? { t: "hello", name: raw.name, seq: raw.seq }
         : { t: "hello", name: raw.name };
+    if (raw.t === "rename" && typeof raw.name === "string")
+      return { t: "rename", name: raw.name };
     if (raw.t === "roster" && Array.isArray(raw.peers) && raw.peers.every(isPeerInfo))
       return { t: "roster", peers: raw.peers };
     if (raw.t === "msg" && "d" in raw) return { t: "msg", d: raw.d };

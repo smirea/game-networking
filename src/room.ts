@@ -27,6 +27,8 @@ export function joinRoom<Msg, Presence, State = unknown>(
   const { create = true, parseState, report: reportState, resume, ...shared } = options;
   if (reportState !== undefined && typeof reportState !== "function")
     throw new TypeError("report must be a function");
+  let currentName = shared.name;
+  const sessionOpts = () => ({ ...shared, name: currentName });
   const { selfId } = shared;
 
   const handlers: { [E in keyof Events]: Set<Events[E]> } = {
@@ -97,7 +99,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
   const follow = () => {
     phase = "peer";
     const session = peerSession<Msg, Presence, State>(
-      { ...shared, ...(parseState && { parseState }) },
+      { ...sessionOpts(), ...(parseState && { parseState }) },
       { resume: kept() },
     );
     inner = session;
@@ -142,7 +144,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
     if (phase !== "peer" || inner.status === "connected") return;
     leave();
     phase = "claiming";
-    const session = hostSession<Msg, Presence, State, State>(shared, {
+    const session = hostSession<Msg, Presence, State, State>(sessionOpts(), {
       resume: kept(),
       adopt: parseState ?? ((raw) => raw as State),
     });
@@ -243,6 +245,13 @@ export function joinRoom<Msg, Presence, State = unknown>(
     publish(info) {
       assertOpen();
       hosting("publish the room").publish(info);
+    },
+    setName(name) {
+      assertOpen();
+      if (typeof name !== "string" || name.trim() === "")
+        throw new TypeError("name must be a non-empty string");
+      currentName = name.trim();
+      inner.setName(currentName);
     },
     on(event: keyof Events, handler: Events[keyof Events]) {
       const set = handlers[event] as Set<typeof handler>;

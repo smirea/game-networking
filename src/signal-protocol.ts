@@ -6,6 +6,9 @@
 /** Peer ids and room names. */
 export const ID_PATTERN = /^[\w-]{1,64}$/;
 
+/** Room password SHA-256 hex digest carried in signaling URLs. */
+export const PASS_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
 /** The room of a game that never names one. */
 export const DEFAULT_ROOM = "main";
 
@@ -20,6 +23,7 @@ export const SignalClose = {
   replaced: 4000,
   unauthorized: 4001,
   gone: 4002,
+  wrongPassword: 4003,
   hostTaken: 4009,
 } as const;
 
@@ -27,7 +31,7 @@ export const SignalClose = {
 export const KEEPALIVE = { ping: "ping", pong: "pong" } as const;
 
 /** A room whose host published something about it. `info` is whatever the game put there. */
-export type RoomListing = { room: string; host: string; info: unknown };
+export type RoomListing = { room: string; host: string; locked: boolean; info: unknown };
 
 export type ClientMessage =
   | { t: "signal"; to: string; data: unknown }

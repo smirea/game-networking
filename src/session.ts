@@ -1,3 +1,4 @@
+import { hashRoomPassword } from "./hash.ts";
 import { applyPatches, diff, frozen } from "./patch.ts";
 import { MAX_ROOM_INFO_LENGTH } from "./signal-protocol.ts";
 import type { Link, LinkHandlers } from "./transport.ts";
@@ -146,7 +147,14 @@ export function hostSession<Msg, Presence, State, View>(
       }
       if (links.get(id) !== link) return;
       if (wire.t === "msg") core.deliverMessage(wire.d, id);
-      else if (wire.t === "state") {
+      else if (wire.t === "rename") {
+        const nextName = wire.name.trim();
+        const entry = roster.get(id);
+        if (nextName && entry && entry.name !== nextName) {
+          roster.set(id, { ...entry, name: nextName });
+          core.emit("peers", sendRoster());
+        }
+      } else if (wire.t === "state") {
         if (!extra.adopt || wire.seq <= seq) return sendState(id, link);
         let state: State;
         try {
@@ -211,7 +219,10 @@ export function hostSession<Msg, Presence, State, View>(
         session.close();
       },
     },
-    { takeover: options.takeover === true },
+    {
+      takeover: options.takeover === true,
+      ...(config.passHash !== undefined && { passHash: config.passHash }),
+    },
   );
 
   core.peers = [...roster.values()];
@@ -277,6 +288,15 @@ export function hostSession<Msg, Presence, State, View>(
         );
       listener.publish(info);
     },
+    setName(name) {
+      core.assertOpen();
+      const next = assertName(name);
+      const entry = roster.get(selfId);
+      if (entry && entry.name !== next) {
+        roster.set(selfId, { ...entry, name: next });
+        core.emit("peers", sendRoster());
+      }
+    },
     on: core.on,
     close() {
       if (core.status === "closed") return;
@@ -321,6 +341,7 @@ export function peerSession<Msg, Presence, State>(
   if (report !== undefined && typeof report !== "function")
     throw new TypeError("report must be a function");
   const core = createCore<Msg, Presence, State>(config);
+  let currentName = config.name;
   const stop = new AbortController();
   let link: Link | null = null;
   /** The state as change `seq` left it. */
@@ -432,6 +453,7 @@ export function peerSession<Msg, Presence, State>(
         },
       },
       stop.signal,
+      config.passHash !== undefined ? { passHash: config.passHash } : undefined,
     );
     if (stop.signal.aborted) {
       current.close();
@@ -441,7 +463,7 @@ export function peerSession<Msg, Presence, State>(
     synced = false;
     asked = false;
     sendFrames(
-      encodeReliable({ t: "hello", name: config.name, ...(mirror && { seq: mirror.seq }) }),
+      encodeReliable({ t: "hello", name: currentName, ...(mirror && { seq: mirror.seq }) }),
       current,
     );
     core.setStatus("connected");
@@ -496,6 +518,13 @@ export function peerSession<Msg, Presence, State>(
       core.assertOpen();
       presence.push(encodeLossy({ d: value }));
     },
+    setName(name) {
+      core.assertOpen();
+      const next = assertName(name);
+      if (currentName === next) return;
+      currentName = next;
+      if (link) sendFrames(encodeReliable({ t: "rename", name: next }), link);
+    },
     on: core.on,
     close() {
       if (core.status === "closed") return;
@@ -509,16 +538,27 @@ export function peerSession<Msg, Presence, State>(
   return session;
 }
 
-type ResolvedOptions<Msg, Presence> = Required<SessionOptions<Msg, Presence>>;
+type ResolvedOptions<Msg, Presence> = Required<
+  Omit<SessionOptions<Msg, Presence>, "password">
+> & {
+  passHash?: string;
+};
+
+function assertName(value: string): string {
+  if (typeof value !== "string" || value.trim() === "")
+    throw new TypeError("name must be a non-empty string");
+  return value.trim();
+}
 
 function resolveOptions<Msg, Presence>(
   options: SessionOptions<Msg, Presence>,
 ): ResolvedOptions<Msg, Presence> {
-  const { selfId, name, transport, parseMsg, parsePresence, presenceHz = 30 } = options;
+  const { selfId, transport, parseMsg, parsePresence, presenceHz = 30, password } = options;
   peerId(selfId);
   const room = roomName(options.room);
-  if (typeof name !== "string" || name.trim() === "")
-    throw new TypeError("name must be a non-empty string");
+  const name = assertName(options.name);
+  if (password !== undefined && typeof password !== "string")
+    throw new TypeError("password must be a string");
   if (
     typeof transport?.listen !== "function" ||
     typeof transport.connect !== "function" ||
@@ -531,7 +571,17 @@ function resolveOptions<Msg, Presence>(
     throw new TypeError("parseMsg and parsePresence must be functions");
   if (!Number.isFinite(presenceHz) || presenceHz <= 0 || presenceHz > 120)
     throw new RangeError("presenceHz must be in (0, 120]");
-  return { selfId, name, transport, room, parseMsg, parsePresence, presenceHz };
+  const passHash = password ? hashRoomPassword(room, password) : undefined;
+  return {
+    selfId,
+    name,
+    transport,
+    room,
+    parseMsg,
+    parsePresence,
+    presenceHz,
+    ...(passHash !== undefined && { passHash }),
+  };
 }
 
 type Handlers<Msg, Presence, State> = {

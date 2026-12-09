@@ -52,6 +52,7 @@ export type PeerInfo = { id: PeerId; name: string; connected: boolean };
  */
 export type NetErrorCode =
   | "unauthorized"
+  | "wrong-password"
   | "host-taken"
   | "replaced"
   | "removed"
@@ -63,6 +64,7 @@ export type NetErrorCode =
 
 const FATAL: ReadonlySet<NetErrorCode> = new Set([
   "unauthorized",
+  "wrong-password",
   "host-taken",
   "replaced",
   "removed",
@@ -115,6 +117,8 @@ export interface Session<Msg, Presence, State = unknown> {
   send(msg: Msg, to?: PeerId | { except: PeerId }): boolean;
   /** Lossy. Coalesced to the latest value and rate limited. The host relays it to the other peers. */
   sendPresence(presence: Presence): void;
+  /** Updates this player's display name across the room roster. */
+  setName(name: string): void;
   on<E extends keyof SessionEvents<Msg, Presence, State>>(
     event: E,
     handler: SessionEvents<Msg, Presence, State>[E],
@@ -154,6 +158,8 @@ export interface RoomSession<Msg, Presence, State = unknown> extends Omit<
 > {
   readonly role: "host" | "peer";
   // Two signatures, not one over `RoomEvents`, so that this is still a `Session` to whatever takes one.
+  /** Updates this player's display name across the room roster. */
+  setName(name: string): void;
   on<E extends keyof SessionEvents<Msg, Presence, State>>(
     event: E,
     handler: SessionEvents<Msg, Presence, State>[E],
@@ -168,6 +174,8 @@ export type SessionOptions<Msg, Presence> = {
   transport: Transport;
   /** 1-64 of [A-Za-z0-9_-]. A game with one table leaves it out. */
   room?: string;
+  /** Optional per-room password. Left empty or omitted for an open room. */
+  password?: string;
   /** Boundary validation. Throws on bad input. */
   parseMsg: (raw: unknown) => Msg;
   parsePresence: (raw: unknown) => Presence;
