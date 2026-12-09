@@ -1,5 +1,11 @@
 # @stefan.inc/game-networking
 
+## 0.5.0
+
+### Minor Changes
+
+- 589064d: Add optional per-room `password` support (with `locked` on `RoomListing` and fatal `wrong-password` error code) and `session.setName(name)` for live player roster renaming.
+
 ## 0.4.0
 
 ### Minor Changes
