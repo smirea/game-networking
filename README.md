@@ -1,6 +1,6 @@
 # game-networking
 
-Peer-to-peer networking for small browser games played among friends. One player hosts a room and owns the game state. Every other player connects straight to the host over WebRTC data channels, and the host relays what players need to see of each other. A Cloudflare Worker only introduces players when they connect or reconnect, and keeps the list of rooms. Game traffic never touches it.
+Peer-to-peer networking for small browser games played among friends. One player hosts a room and owns the game state. Every other player connects straight to the host over WebRTC data channels, and the host relays what players need to see of each other. A signaling relay on Cloudflare Workers or Bun introduces players when they connect or reconnect and keeps the room list. Game traffic never touches it.
 
 It is for trusted groups: nothing stops a player from reading what their browser is sent or from claiming another player's id. A game with hidden information sends each player only their own view, and everything else is the game's own business.
 
@@ -162,6 +162,25 @@ if (reported) return reported;
 
 Tests and solo play use `createMemoryTransport()` instead of WebRTC. One instance stands in for the whole network, rooms and room list included: pass it to the host and every peer. `drop(id)` cuts a player's link and `setCongested(id, true)` backs up their lossy lane.
 
+## Signaling from Bun
+
+When a single Bun server hosts the game, mount one relay for all its rooms. The browser uses the same `signalUrl` as with the Worker.
+
+```ts
+import { createBunSignal, type BunSignalData } from "@stefan.inc/game-networking/bun";
+
+const signal = createBunSignal({ open: true });
+Bun.serve<BunSignalData>({
+  websocket: signal.websocket,
+  fetch(request, server) {
+    if (new URL(request.url).pathname === "/signal") return signal.fetch(request, server);
+    return new Response("Not found", { status: 404 });
+  },
+});
+```
+
+Choose `{ open: true }` for an open group or `{ secret }` for a deployment requiring a shared passphrase. Per-room passwords work in either case. Every connection for a room must reach the same process. The room list lives in memory and hosts republish when the relay restarts. This adapter supplies no TURN credentials. Use the Worker below if players need relayed connections.
+
 ## The signaling Worker
 
 Mount the handler in the game's own Worker, on the path the game uses as `signalUrl`:
@@ -206,7 +225,8 @@ bun install
 bun run hooks        # once per checkout: the git hooks
 bun run test         # the wire, room and state rules, in-process
 bun run dev          # the example Worker and the demo page, to try by hand
-bun run netcheck     # the same, driven in real browsers over real WebRTC
+bun run netcheck                 # real browsers over WebRTC through the Worker
+./scripts/netcheck.ts --bun-relay # the same checks through a local Bun process
 ```
 
 `AGENTS.md` has the conventions and how a release is made.

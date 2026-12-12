@@ -1,4 +1,5 @@
 import index from "../example/demo/index.html";
+import { createBunSignal, type BunSignalData } from "../src/bun.ts";
 import { handleGameReport } from "../src/index.ts";
 
 const root = new URL("..", import.meta.url).pathname;
@@ -11,7 +12,7 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * The example signaling Worker under `wrangler dev` and the demo page, each on a port of its own choosing unless one
+ * The example signaling Worker (or the in-process Bun relay with --bun-relay) and the demo, each on a free port unless one
  * is given. `demoUrl` builds the page's address for one player.
  */
 export async function startStack(options: { signalPort?: number; demoPort?: number; secret?: string } = {}) {
@@ -19,6 +20,11 @@ export async function startStack(options: { signalPort?: number; demoPort?: numb
   const signalPort = options.signalPort ?? (await freePort());
   const inspectorPort = await freePort();
   const startSignal = async () => {
+    if (Bun.argv.includes("--bun-relay")) {
+      const { fetch, websocket } = createBunSignal({ secret });
+      const server = Bun.serve<BunSignalData>({ hostname: "127.0.0.1", port: signalPort, development: false, websocket, fetch });
+      return () => server.stop(true);
+    }
     const wrangler = Bun.spawn(
       [
         "bun",
@@ -46,16 +52,16 @@ export async function startStack(options: { signalPort?: number; demoPort?: numb
         (response) => response.status === 426,
         () => false,
       );
-      if (up) return wrangler;
+      if (up) break;
       if (tries === 150) throw new Error("wrangler dev did not start within 30 seconds");
       await Bun.sleep(200);
     }
+    return async () => {
+      wrangler.kill("SIGTERM");
+      await wrangler.exited;
+    };
   };
-  const stopSignal = async () => {
-    wrangler.kill("SIGTERM");
-    await wrangler.exited;
-  };
-  let wrangler = await startSignal();
+  let stopSignal = await startSignal();
   const signal = `ws://127.0.0.1:${signalPort}`;
   const reports = new Map<string, unknown>();
   let reportCalls = 0;
@@ -99,10 +105,10 @@ export async function startStack(options: { signalPort?: number; demoPort?: numb
       url.search = new URLSearchParams({ signal, secret, ...player }).toString();
       return url.href;
     },
-    /** Takes the signaling Worker down and brings a fresh one up on the same port, with nothing of the old one left. */
+    /** Bring up a fresh relay on the same port, with no room state from the old one. */
     async restartSignal() {
       await stopSignal();
-      wrangler = await startSignal();
+      stopSignal = await startSignal();
     },
     async stop() {
       await demo.stop(true);

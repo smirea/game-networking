@@ -10,7 +10,7 @@ const unexpected = paths.filter(
     !["LICENSE", "README.md", "package.json"].includes(path) && !/^src\/.+\.ts$/.test(path),
 );
 const tests = paths.filter((path) => path.endsWith(".test.ts"));
-const entries = ["src/index.ts", "src/worker/index.ts"].filter((path) => !paths.includes(path));
+const entries = ["src/index.ts", "src/worker/index.ts", "src/bun.ts", "src/signal-relay.ts"].filter((path) => !paths.includes(path));
 
 if (unexpected.length || tests.length || entries.length) {
   console.error(
