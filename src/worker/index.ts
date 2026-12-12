@@ -45,6 +45,7 @@ export class SignalHub extends DurableObject<SignalEnv> {
       this.ctx.acceptWebSocket(ws, tags);
       ws.serializeAttachment(attachment);
     },
+    evict: (ws, code, reason) => ws.close(code, reason),
     read: (ws) => ws.deserializeAttachment() as Attachment,
     update: (ws, attachment) => ws.serializeAttachment(attachment),
     lastPing: (ws) => this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime(),

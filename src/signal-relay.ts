@@ -57,13 +57,13 @@ const idTag = (room: string, id: string) => `id:${room}/${id}`;
 type Socket = {
   readyState: number;
   send(message: string): unknown;
-  close(code: number, reason: string): void;
 };
 
 /** Workers rehydrate from socket tags and attachments. A Bun process holds the same state in memory. */
 type Sockets<S> = {
   tagged(tag: string): S[];
   accept(ws: S, tags: string[], attachment: Attachment): void;
+  evict(ws: S, code: number, reason: string): void;
   read(ws: S): Attachment;
   update(ws: S, attachment: Attachment): void;
   lastPing(ws: S): number | undefined;
@@ -95,7 +95,7 @@ export class SignalRelay<S extends Socket> {
     const closed = new Set<S>();
     const end = (ws: S, code: number, reason: string) => {
       closed.add(ws);
-      ws.close(code, reason);
+      this.sockets.evict(ws, code, reason);
     };
     if (role === "host") {
       for (const other of this.open(hostTag(room))) {

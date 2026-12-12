@@ -28,6 +28,11 @@ export function createBunSignal(options: { open: true } | { secret: string }) {
       ws.data.attachment = attachment;
       sockets.add(ws);
     },
+    evict(ws, code, reason) {
+      // Bun may call close synchronously. The replacement will announce the new host.
+      sockets.delete(ws);
+      ws.close(code, reason);
+    },
     read(ws) {
       if (!ws.data.attachment) throw new Error("Missing signaling socket attachment");
       return ws.data.attachment;
