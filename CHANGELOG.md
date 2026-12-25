@@ -1,5 +1,11 @@
 # @stefan.inc/game-networking
 
+## 0.6.1
+
+### Patch Changes
+
+- 806eb7a: Internal cleanup: `RoomSession.setName` comes from `Session` and shares its name check. No API change.
+
 ## 0.6.0
 
 ### Minor Changes
