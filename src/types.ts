@@ -158,8 +158,6 @@ export interface RoomSession<Msg, Presence, State = unknown> extends Omit<
 > {
   readonly role: "host" | "peer";
   // Two signatures, not one over `RoomEvents`, so that this is still a `Session` to whatever takes one.
-  /** Updates this player's display name across the room roster. */
-  setName(name: string): void;
   on<E extends keyof SessionEvents<Msg, Presence, State>>(
     event: E,
     handler: SessionEvents<Msg, Presence, State>[E],

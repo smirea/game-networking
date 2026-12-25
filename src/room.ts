@@ -1,4 +1,4 @@
-import { hostSession, peerSession } from "./session.ts";
+import { assertName, hostSession, peerSession } from "./session.ts";
 import {
   NetError,
   type ConnectionStatus,
@@ -248,9 +248,7 @@ export function joinRoom<Msg, Presence, State = unknown>(
     },
     setName(name) {
       assertOpen();
-      if (typeof name !== "string" || name.trim() === "")
-        throw new TypeError("name must be a non-empty string");
-      currentName = name.trim();
+      currentName = assertName(name);
       inner.setName(currentName);
     },
     on(event: keyof Events, handler: Events[keyof Events]) {
